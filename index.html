@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PflanzenInfo – Österreichische Pflanzenrecherche</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- ===== TOP BAR ===== -->
+<header id="topbar">
+  <div class="brand">🌿 PflanzenInfo</div>
+  <div class="topbar-actions">
+    <button id="btnImport" title="Pflanzendatenbank importieren (JSON)">📥 Import</button>
+    <button id="btnExport" title="Pflanzendatenbank exportieren (JSON)">📤 Export</button>
+    <button id="btnExportCsv" title="Tabelle als CSV exportieren">📄 CSV</button>
+    <details class="help-dropdown">
+      <summary>❔ Hilfe</summary>
+      <div class="help-content">
+        <p><b>Suche:</b> 3 Buchstaben Gattung + 3 Buchstaben Art (z.B. <code>Pruavi</code> für <i>Prunus avium</i>) oder Volltextsuche.</p>
+        <p><b>Auswahl:</b> Pflanzen anklicken, um sie zur Liste hinzuzufügen.</p>
+        <p><b>Kategorien:</b> Spalten an/aus, Reihenfolge per Drag &amp; Drop ändern.</p>
+        <p><b>Profile:</b> Aktuelle Kategoriekonfiguration speichern/laden.</p>
+        <p><b>Kopieren:</b> "Tabelle kopieren" → in Word mit Strg+V einfügen.</p>
+        <p><b>Verlauf:</b> Letzte Auswahlen werden automatisch gespeichert.</p>
+      </div>
+    </details>
+  </div>
+</header>
+
+<!-- ===== MAIN LAYOUT ===== -->
+<main id="main">
+
+  <!-- LINKE SPALTE: Suche + Ergebnisse -->
+  <section id="left-panel">
+    <div class="panel-header">
+      <h2>🔍 Pflanzensuche</h2>
+    </div>
+    <div class="search-box">
+      <input type="text" id="searchInput" placeholder="Code (z.B. Pruavi) oder Name…" autocomplete="off">
+      <button id="btnClearSearch" title="Suche zurücksetzen">✕</button>
+    </div>
+    <div id="search-hint" class="search-hint">
+      Tipp: 3 Buchstaben Gattung + 3 Buchstaben Art, z.B. <code>Pruavi</code> = Prunus avium
+    </div>
+    <div id="searchResults" class="search-results"></div>
+  </section>
+
+  <!-- MITTLERE SPALTE: Ausgewählte Pflanzen + Tabelle -->
+  <section id="center-panel">
+    <div class="panel-header">
+      <h2>📋 Ausgewählte Pflanzen</h2>
+      <div class="panel-actions">
+        <span id="selectionCount">0 Pflanzen</span>
+        <button id="btnClearSelection" title="Alle entfernen">Alle leeren</button>
+      </div>
+    </div>
+    <div id="selectionList" class="selection-list">
+      <div class="empty-hint">Noch keine Pflanzen ausgewählt. Suche oben und klicke auf eine Pflanze, um sie hinzuzufügen.</div>
+    </div>
+
+    <div class="table-section">
+      <div class="panel-header">
+        <h2>📊 Ergebnistabelle</h2>
+        <div class="panel-actions">
+          <button id="btnCopyTable" class="copy-btn" title="Tabelle in Zwischenablage kopieren (für Word)">📋 Tabelle kopieren</button>
+          <button id="btnCopyTsv" title="Als Tab-getrennt kopieren (Alternative)">TSV kopieren</button>
+        </div>
+      </div>
+      <div id="tableContainer" class="table-container"></div>
+    </div>
+  </section>
+
+  <!-- RECHTE SPALTE: Kategorien + Profile + Verlauf -->
+  <section id="right-panel">
+    <div class="panel-header">
+      <h2>⚙️ Kategorien / Spalten</h2>
+      <div class="panel-actions">
+        <button id="btnAllCategories" title="Alle an">Alle</button>
+        <button id="btnNoCategories" title="Alle aus">Keine</button>
+      </div>
+    </div>
+    <div id="categorySearchBox" class="search-box small">
+      <input type="text" id="categorySearch" placeholder="Kategorie suchen…" autocomplete="off">
+    </div>
+    <div id="categoryList" class="category-list" title="Drag & Drop zum Sortieren"></div>
+
+    <!-- Profile -->
+    <div class="sub-section">
+      <h3>💾 Kategorie-Profile</h3>
+      <div class="profile-bar">
+        <input type="text" id="profileName" placeholder="Profilname…" list="profileList">
+        <datalist id="profileList"></datalist>
+        <button id="btnSaveProfile">Speichern</button>
+        <button id="btnLoadProfile">Laden</button>
+        <button id="btnDeleteProfile">🗑</button>
+      </div>
+      <div id="profileInfo" class="profile-info"></div>
+    </div>
+
+    <!-- Verlauf -->
+    <div class="sub-section">
+      <h3>🕘 Verlauf</h3>
+      <div id="historyList" class="history-list"></div>
+    </div>
+
+  </section>
+
+</main>
+
+<!-- Hidden file input for import -->
+<input type="file" id="fileInput" accept=".json" style="display:none">
+
+<script src="js/sources.js"></script>
+<script src="js/categories.js"></script>
+<script src="js/data.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

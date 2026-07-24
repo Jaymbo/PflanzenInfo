@@ -1,0 +1,85 @@
+╔══════════════════════════════════════════════════════════════╗
+║         PflanzenInfo – Kurzanleitung                          ║
+║         Österreichische Pflanzenrecherche                     ║
+╚══════════════════════════════════════════════════════════════╝
+
+
+1. ZIP-DATEI ENTPACKEN
+   ─────────────────────
+   Entpacken Sie den Ordner an einen beliebigen Ort
+   (z. B. Desktop oder Dokumente).
+
+
+2. PYTHON INSTALLIEREN (nur einmal nötig)
+   ───────────────────────────────────────
+   PflanzenInfo benötigt Python (kostenlos).
+
+   a) Gehen Sie zu https://www.python.org/downloads/
+   b) Laden Sie Python herunter und installieren Sie es.
+   c) WICHTIG: Setzen Sie im Installer das Häkchen
+      "Add Python to PATH" (ganz unten im Installer).
+   d) Schließen Sie den Installer ab.
+
+
+3. PFLANZENINFO STARTEN
+   ──────────────────────
+   Doppelklick auf:  start.vbs
+
+   → Die App öffnet sich automatisch im Browser.
+   → Adresse: http://localhost:8765
+
+   Alternativ: Doppelklick auf start.bat
+   (zeigt ein Konsolenfenster mit Server-Status)
+
+
+4. PFLANZENINFO BEENDEN
+   ──────────────────────
+   Einfach den Browser-Tab schließen.
+
+   Wenn Sie start.bat verwendet haben: Konsolenfenster
+   schließen oder Strg+C drücken.
+
+
+5. VERWENDUNG
+   ───────────
+   • Suche:   3 Buchstaben Gattung + 3 Buchstaben Art
+              (z. B. Pruavi = Prunus avium)
+              oder Volltextsuche nach Pflanzennamen.
+
+   • Auswahl: Pflanzen anklicken → landen in der Tabelle.
+
+   • Spalten: Kategorien an/abschalten, Reihenfolge per
+              Drag & Drop ändern.
+
+   • Kopieren: "Tabelle kopieren" → in Word mit Strg+V
+               als formatierte Tabelle einfügen.
+
+   • Export:   CSV-Datei für Excel oder JSON für Backup.
+
+
+6. UPDATES INSTALLIEREN
+   ─────────────────────
+   Doppelklick auf:  update.vbs
+
+   → Lädt die neueste Version automatisch.
+   → Danach PflanzenInfo neu starten (start.vbs).
+
+   Voraussetzung: Git ist installiert (einmalig).
+   Download: https://git-scm.com/download/win
+
+
+╔══════════════════════════════════════════════════════════════╗
+║  Probleme?                                                   ║
+║                                                              ║
+║  • App öffnet sich nicht:                                    ║
+║    Python installiert? Siehe Schritt 2.                      ║
+║                                                              ║
+║  • "Tabelle kopieren" funktioniert nicht:                    ║
+║    Server läuft? start.vbs neu ausführen.                    ║
+║                                                              ║
+║  • Update funktioniert nicht:                                ║
+║    Git installiert? Siehe Schritt 6.                         ║
+║                                                              ║
+║  • Port 8765 belegt:                                         ║
+║    Andere Programme schließen, die diesen Port nutzen.       ║
+╚══════════════════════════════════════════════════════════════╝

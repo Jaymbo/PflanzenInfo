@@ -1,0 +1,848 @@
+/**
+ * PflanzenInfo – Hauptanwendung
+ *
+ * Offline-fähige Web-App zur Pflanzenrecherche mit:
+ * - Suche nach 6-Buchstaben-Code (3x Gattung + 3x Art) oder Volltext
+ * - Auswahlliste ausgewählter Pflanzen
+ * - Konfigurierbare Kategorien/Spalten mit Drag & Drop Sortierung
+ * - Kategorie-Profile speichern/laden
+ * - Ergebnistabelle (kopierbar nach Word)
+ * - Verlauf (History) letzter Auswahlen
+ * - Import/Export der Pflanzendatenbank
+ * - Quellenangabe pro Datenpunkt
+ */
+
+'use strict';
+
+// ===== STATE =====
+const State = {
+  plants: [],           // Alle Pflanzen in der Datenbank
+  selection: [],        // Ausgewählte Pflanzen (Codes)
+  categories: [],       // Aktive Kategorien-Reihenfolge [{key, label, group, source, on}]
+  categoryOrder: [],    // Reihenfolge der Keys
+  enabledCategories: new Set(), // Welche sind aktiviert
+  history: [],          // Verlauf
+  profiles: {},         // Gespeicherte Kategorie-Profile
+};
+
+// ===== INIT =====
+function init() {
+  // Daten laden - versuche zuerst die große Datenbankdatei zu laden
+  loadPlantsAsync().then(() => {
+    State.profiles = loadProfiles();
+    State.history = loadHistory();
+
+    // Kategorien initialisieren
+    initCategories();
+
+    // UI aufbauen
+    renderCategoryList();
+    renderSelection();
+    renderTable();
+    renderHistory();
+    updateProfileDatalist();
+    updatePlantCount();
+
+    // Event Listener
+    setupEventListeners();
+  });
+}
+
+function updatePlantCount() {
+  // Zeige Pflanzenanzahl in der UI
+  const hint = document.getElementById('search-hint');
+  if (hint) {
+    hint.innerHTML = `${State.plants.length} Pflanzen in der Datenbank. Tipp: 3 Buchstaben Gattung + 3 Buchstaben Art, z.B. <code>Pruavi</code> = Prunus avium`;
+  }
+}
+
+// ===== DATEN LADEN/SPEICHERN =====
+function loadPlantsAsync() {
+  return new Promise((resolve) => {
+    // Prüfe Datenbank-Version – wenn veraltet, ignoriere localStorage
+    const DB_VERSION = '2024-karrer-v6-sources-fix';
+    const storedVersion = localStorage.getItem('pflanzenInfo_dbVersion');
+
+    // Bei Versionswechsel: Kategorie-Konfiguration zurücksetzen,
+    // damit neue Spalten (defaultOn: true) automatisch aktiviert werden
+    if (storedVersion !== DB_VERSION) {
+      localStorage.removeItem('pflanzenInfo_categoryOrder');
+      localStorage.removeItem('pflanzenInfo_enabledCategories');
+      console.log('DB-Version aktualisiert – Kategorie-Konfiguration zurückgesetzt');
+    }
+
+    // 1. Versuche localStorage (nur wenn Version passt)
+    if (storedVersion === DB_VERSION) {
+      const stored = localStorage.getItem('pflanzenInfo_plants');
+      if (stored) {
+        try {
+          State.plants = JSON.parse(stored);
+          console.log(`Geladen aus localStorage: ${State.plants.length} Pflanzen`);
+          resolve();
+          return;
+        } catch(e) {}
+      }
+    }
+    // 2. Versuche die große Datenbankdatei zu laden
+    fetch('data/flora_austriaca_full.json')
+      .then(r => {
+        if (!r.ok) throw new Error('Datei nicht gefunden');
+        return r.json();
+      })
+      .then(data => {
+        State.plants = data;
+        console.log(`Geladen aus flora_austriaca_full.json: ${State.plants.length} Pflanzen`);
+        // Speichere in localStorage für zukünftige Sessions (nur wenn es passt)
+        try {
+          savePlants(State.plants);
+          localStorage.setItem('pflanzenInfo_dbVersion', DB_VERSION);
+        } catch(e) { /* localStorage evtl. voll – nicht kritisch */ }
+        resolve();
+      })
+      .catch(() => {
+        // 3. Fallback: Beispieldaten aus data.js
+        console.log('Fallback auf Beispieldaten');
+        State.plants = [...SAMPLE_PLANTS];
+        try { savePlants(State.plants); } catch(e) {}
+        resolve();
+      });
+  });
+}
+
+function savePlants(plants) {
+  localStorage.setItem('pflanzenInfo_plants', JSON.stringify(plants));
+}
+
+function loadProfiles() {
+  const stored = localStorage.getItem('pflanzenInfo_profiles');
+  if (stored) {
+    try { return JSON.parse(stored); } catch(e) {}
+  }
+  return {};
+}
+
+function saveProfiles() {
+  localStorage.setItem('pflanzenInfo_profiles', JSON.stringify(State.profiles));
+}
+
+function loadHistory() {
+  const stored = localStorage.getItem('pflanzenInfo_history');
+  if (stored) {
+    try { return JSON.parse(stored); } catch(e) {}
+  }
+  return [];
+}
+
+function saveHistory() {
+  localStorage.setItem('pflanzenInfo_history', JSON.stringify(State.history));
+}
+
+// ===== KATEGORIEN =====
+function initCategories() {
+  const stored = localStorage.getItem('pflanzenInfo_categoryOrder');
+  const storedEnabled = localStorage.getItem('pflanzenInfo_enabledCategories');
+
+  if (stored) {
+    try {
+      State.categoryOrder = JSON.parse(stored);
+    } catch(e) {
+      State.categoryOrder = CATEGORIES.map(c => c.key);
+    }
+  } else {
+    State.categoryOrder = CATEGORIES.map(c => c.key);
+  }
+
+  if (storedEnabled) {
+    try {
+      State.enabledCategories = new Set(JSON.parse(storedEnabled));
+    } catch(e) {
+      State.enabledCategories = new Set(CATEGORIES.filter(c => c.defaultOn).map(c => c.key));
+    }
+  } else {
+    State.enabledCategories = new Set(CATEGORIES.filter(c => c.defaultOn).map(c => c.key));
+  }
+
+  // Stelle sicher, dass alle Kategorien im Order-Array sind
+  CATEGORIES.forEach(c => {
+    if (!State.categoryOrder.includes(c.key)) {
+      State.categoryOrder.push(c.key);
+    }
+  });
+}
+
+function saveCategoryState() {
+  localStorage.setItem('pflanzenInfo_categoryOrder', JSON.stringify(State.categoryOrder));
+  localStorage.setItem('pflanzenInfo_enabledCategories', JSON.stringify([...State.enabledCategories]));
+}
+
+function getCatDef(key) {
+  return CATEGORIES.find(c => c.key === key);
+}
+
+function getOrderedCategories() {
+  return State.categoryOrder.map(k => getCatDef(k)).filter(c => c);
+}
+
+function getEnabledOrderedCategories() {
+  return getOrderedCategories().filter(c => State.enabledCategories.has(c.key));
+}
+
+// ===== SUCHE =====
+function searchPlants(query) {
+  if (!query || query.trim().length === 0) return [];
+  const q = query.trim().toLowerCase();
+  const results = [];
+  for (const plant of State.plants) {
+    // 6-Buchstaben-Code (case-insensitive)
+    if (plant.code && plant.code.toLowerCase().startsWith(q)) {
+      results.push(plant);
+      continue;
+    }
+    // Volltextsuche in verschiedenen Feldern
+    const haystack = [
+      plant.scientificName, plant.germanName, plant.family,
+      plant.genus, plant.synonyms, plant.author
+    ].filter(Boolean).join(' ').toLowerCase();
+    if (haystack.includes(q)) {
+      results.push(plant);
+    }
+  }
+  return results;
+}
+
+// ===== AUSWAHL =====
+function addToSelection(code) {
+  if (!State.selection.includes(code)) {
+    State.selection.push(code);
+    addHistoryEntry();
+    renderSelection();
+    renderTable();
+    updateSearchResultsHighlight();
+  }
+}
+
+function removeFromSelection(code) {
+  State.selection = State.selection.filter(c => c !== code);
+  renderSelection();
+  renderTable();
+  updateSearchResultsHighlight();
+}
+
+function clearSelection() {
+  if (State.selection.length === 0) return;
+  State.selection = [];
+  addHistoryEntry();
+  renderSelection();
+  renderTable();
+  updateSearchResultsHighlight();
+}
+
+function getSelectedPlants() {
+  return State.selection.map(code => State.plants.find(p => p.code === code)).filter(p => p);
+}
+
+// ===== VERLAUF =====
+function addHistoryEntry() {
+  const entry = {
+    time: new Date().toISOString(),
+    selection: [...State.selection],
+    categories: [...State.enabledCategories],
+    categoryOrder: [...State.categoryOrder],
+  };
+  // Vermeide direkte Duplikate
+  const last = State.history[0];
+  if (last && JSON.stringify(last.selection) === JSON.stringify(entry.selection)) return;
+  State.history.unshift(entry);
+  if (State.history.length > 30) State.history.pop();
+  saveHistory();
+  renderHistory();
+}
+
+function restoreHistoryEntry(entry) {
+  State.selection = [...entry.selection];
+  State.enabledCategories = new Set(entry.categories);
+  State.categoryOrder = [...entry.categoryOrder];
+  saveCategoryState();
+  renderSelection();
+  renderTable();
+  renderCategoryList();
+}
+
+// ===== RENDERING =====
+
+// --- Suchergebnisse ---
+function renderSearchResults(query) {
+  const container = document.getElementById('searchResults');
+  if (!query || query.trim().length === 0) {
+    container.innerHTML = '';
+    return;
+  }
+  const results = searchPlants(query);
+  if (results.length === 0) {
+    container.innerHTML = '<div class="empty-hint">Keine Pflanzen gefunden.</div>';
+    return;
+  }
+  container.innerHTML = results.map(p => {
+    const isSel = State.selection.includes(p.code);
+    const schutz = formatSchutzStatus(p.schutzStatus);
+    return `
+      <div class="result-item ${isSel ? 'already-selected' : ''}" data-code="${p.code}">
+        <div class="result-name">${p.scientificName} <span class="result-code">${p.code}</span></div>
+        <div class="result-meta">${p.germanName || '—'} · ${p.family || '—'}${schutz ? ' · ' + schutz : ''}</div>
+      </div>
+    `;
+  }).join('');
+
+  // Click-Handler
+  container.querySelectorAll('.result-item').forEach(el => {
+    el.addEventListener('click', () => {
+      const code = el.dataset.code;
+      if (State.selection.includes(code)) {
+        removeFromSelection(code);
+      } else {
+        addToSelection(code);
+      }
+    });
+  });
+}
+
+function updateSearchResultsHighlight() {
+  const input = document.getElementById('searchInput');
+  renderSearchResults(input.value);
+}
+
+function formatSchutzStatus(status) {
+  if (!status) return '';
+  const entries = Object.entries(status).filter(([k, v]) => v);
+  if (entries.length === 0) return '';
+  return 'Schutz: ' + entries.map(([k, v]) => `${k}=${v}`).join(', ');
+}
+
+// --- Auswahlliste ---
+function renderSelection() {
+  const container = document.getElementById('selectionList');
+  const countEl = document.getElementById('selectionCount');
+  countEl.textContent = `${State.selection.length} Pflanze${State.selection.length !== 1 ? 'n' : ''}`;
+
+  if (State.selection.length === 0) {
+    container.innerHTML = '<div class="empty-hint">Noch keine Pflanzen ausgewählt. Suche oben und klicke auf eine Pflanze, um sie hinzuzufügen.</div>';
+    return;
+  }
+  const plants = getSelectedPlants();
+  container.innerHTML = plants.map(p => `
+    <div class="selection-item">
+      <div>
+        <span class="sel-name">${p.scientificName}</span>
+        <span class="sel-meta">${p.code} · ${p.germanName || ''}</span>
+      </div>
+      <button data-code="${p.code}" title="Entfernen">✕</button>
+    </div>
+  `).join('');
+
+  container.querySelectorAll('button[data-code]').forEach(btn => {
+    btn.addEventListener('click', () => removeFromSelection(btn.dataset.code));
+  });
+}
+
+// --- Kategorien-Liste ---
+function renderCategoryList() {
+  const container = document.getElementById('categoryList');
+  const filter = (document.getElementById('categorySearch')?.value || '').toLowerCase();
+  const cats = getOrderedCategories();
+  const visibleCats = filter ? cats.filter(c =>
+    c.label.toLowerCase().includes(filter) || c.group.toLowerCase().includes(filter)
+  ) : cats;
+
+  container.innerHTML = visibleCats.map(c => `
+    <div class="category-item" draggable="true" data-key="${c.key}">
+      <span class="drag-handle">⠿</span>
+      <input type="checkbox" id="cat_${c.key}" ${State.enabledCategories.has(c.key) ? 'checked' : ''}>
+      <label for="cat_${c.key}">${c.label}</label>
+      <span class="cat-group" title="${SOURCES[c.source]?.name || ''}">${c.group}</span>
+    </div>
+  `).join('');
+
+  // Checkbox-Handler
+  container.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+    cb.addEventListener('change', () => {
+      const key = cb.id.replace('cat_', '');
+      if (cb.checked) State.enabledCategories.add(key);
+      else State.enabledCategories.delete(key);
+      saveCategoryState();
+      renderTable();
+    });
+  });
+
+  // Drag & Drop
+  setupCategoryDragDrop(container);
+}
+
+function setupCategoryDragDrop(container) {
+  let dragKey = null;
+
+  container.querySelectorAll('.category-item').forEach(item => {
+    item.addEventListener('dragstart', (e) => {
+      dragKey = item.dataset.key;
+      item.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+    });
+    item.addEventListener('dragend', () => {
+      item.classList.remove('dragging');
+      container.querySelectorAll('.category-item').forEach(el => el.classList.remove('drag-over'));
+    });
+    item.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      container.querySelectorAll('.category-item').forEach(el => el.classList.remove('drag-over'));
+      item.classList.add('drag-over');
+    });
+    item.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (dragKey && dragKey !== item.dataset.key) {
+        const fromIdx = State.categoryOrder.indexOf(dragKey);
+        const toIdx = State.categoryOrder.indexOf(item.dataset.key);
+        State.categoryOrder.splice(fromIdx, 1);
+        State.categoryOrder.splice(toIdx, 0, dragKey);
+        saveCategoryState();
+        renderCategoryList();
+      }
+    });
+  });
+}
+
+// --- Ergebnistabelle ---
+function renderTable() {
+  const container = document.getElementById('tableContainer');
+  const plants = getSelectedPlants();
+  const cats = getEnabledOrderedCategories();
+
+  if (plants.length === 0) {
+    container.innerHTML = '<div class="empty-hint">Wähle Pflanzen aus, um die Tabelle zu sehen.</div>';
+    return;
+  }
+  if (cats.length === 0) {
+    container.innerHTML = '<div class="empty-hint">Wähle mindestens eine Kategorie/Spalte aus.</div>';
+    return;
+  }
+
+  // Header
+  const headerCells = cats.map(c => `<th title="${SOURCES[c.source]?.name || ''}">${c.label}</th>`).join('');
+  const headerRow = `<tr>${headerCells}</tr>`;
+
+  // Body
+  const bodyRows = plants.map(p => {
+    const cells = cats.map(c => {
+      let val = getPlantValue(p, c.key);
+      if (val === null || val === undefined || val === '') val = '—';
+      const srcId = p._sources?.[c.key] || c.source;
+      const srcName = SOURCES[srcId]?.name || '';
+      const srcShort = SOURCES[srcId]?.citation || '';
+      const isSci = c.key === 'scientificName';
+      return `<td class="${isSci ? 'scientific' : ''}" title="Quelle: ${srcName}">${val}</td>`;
+    }).join('');
+    return `<tr>${cells}</tr>`;
+  }).join('');
+
+  container.innerHTML = `<table class="result-table">${headerRow}${bodyRows}</table>`;
+
+  // Quelle-Legende aktualisieren
+  renderSourceLegend();
+}
+
+function getPlantValue(plant, key) {
+  // Spezialfälle
+  if (key === 'schutzStatusBL') {
+    return formatSchutzStatusTable(plant.schutzStatus);
+  }
+  if (key === 'ffhPrioritaet') {
+    return plant.ffhPrioritaet ? 'Ja' : '—';
+  }
+  if (key === 'quellen') {
+    return getPlantSources(plant);
+  }
+  if (key === 'link') {
+    if (plant.edvCode) {
+      return `flora-austriaca.at/detail.php?edv_code=${plant.edvCode}`;
+    }
+    return '—';
+  }
+  if (key === 'roteListeAT') {
+    return plant.roteListeAT || '—';
+  }
+  // Rote Liste Bundesländer
+  if (key.startsWith('roteListe') && key !== 'roteListeAT') {
+    return plant[key] || '—';
+  }
+  // Direkter Wert
+  return plant[key];
+}
+
+function formatSchutzStatusTable(status) {
+  if (!status) return '—';
+  const entries = Object.entries(status).filter(([k, v]) => v);
+  if (entries.length === 0) return '—';
+  const legend = { tg: 'teilw.', vg: 'voll.', gg: 'gänz.' };
+  return entries.map(([k, v]) => `${k}: ${legend[v] || v}`).join('; ');
+}
+
+function getPlantSources(plant) {
+  if (!plant._sources) return '—';
+  const srcSet = new Set(Object.values(plant._sources));
+  return [...srcSet].map(id => SOURCES[id]?.name || id).join('; ');
+}
+
+function renderSourceLegend() {
+  // Entferne alte Legende
+  const old = document.getElementById('sourceLegend');
+  if (old) old.remove();
+
+  const cats = getEnabledOrderedCategories();
+  const plants = getSelectedPlants();
+  const usedSources = new Set();
+  cats.forEach(c => usedSources.add(c.source));
+  plants.forEach(p => {
+    if (p._sources) {
+      cats.forEach(c => {
+        const srcId = p._sources[c.key];
+        if (srcId) usedSources.add(srcId);
+      });
+    }
+  });
+
+  if (usedSources.size === 0) return;
+
+  const legend = document.createElement('div');
+  legend.id = 'sourceLegend';
+  legend.style.cssText = 'padding: 8px 10px; font-size: 11px; color: #5a6a5a; border-top: 1px solid #c8d0c8; margin-top: 4px; flex-shrink: 0;';
+  legend.innerHTML = '<b>Quellen:</b> ' + [...usedSources].map(id => {
+    const s = SOURCES[id];
+    if (!s) return id;
+    return `<span title="${s.citation}">${s.name}</span>`;
+  }).join(' | ');
+  document.getElementById('tableContainer').appendChild(legend);
+}
+
+// --- Verlauf ---
+function renderHistory() {
+  const container = document.getElementById('historyList');
+  if (State.history.length === 0) {
+    container.innerHTML = '<div class="empty-hint" style="padding:8px">Noch keine Verlaufseinträge.</div>';
+    return;
+  }
+  container.innerHTML = State.history.slice(0, 15).map((entry, i) => {
+    const time = new Date(entry.time);
+    const timeStr = time.toLocaleString('de-AT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const count = entry.selection.length;
+    const plants = entry.selection.map(code => {
+      const p = State.plants.find(pl => pl.code === code);
+      return p ? p.scientificName : code;
+    }).join(', ');
+    return `
+      <div class="history-item" data-idx="${i}">
+        <div class="hist-time">${timeStr} · ${count} Pflanze${count !== 1 ? 'n' : ''}</div>
+        <div class="hist-info">${plants || 'leere Auswahl'}</div>
+      </div>
+    `;
+  }).join('');
+
+  container.querySelectorAll('.history-item').forEach(el => {
+    el.addEventListener('click', () => {
+      const idx = parseInt(el.dataset.idx);
+      restoreHistoryEntry(State.history[idx]);
+    });
+  });
+}
+
+// --- Profile ---
+function saveProfile(name) {
+  if (!name || !name.trim()) {
+    alert('Bitte Profilnamen eingeben.');
+    return;
+  }
+  State.profiles[name] = {
+    enabled: [...State.enabledCategories],
+    order: [...State.categoryOrder],
+    saved: new Date().toISOString()
+  };
+  saveProfiles();
+  updateProfileDatalist();
+  document.getElementById('profileInfo').textContent = `Profil "${name}" gespeichert (${State.enabledCategories.size} Kategorien).`;
+}
+
+function loadProfile(name) {
+  if (!name || !State.profiles[name]) {
+    alert('Profil nicht gefunden: ' + name);
+    return;
+  }
+  const prof = State.profiles[name];
+  State.enabledCategories = new Set(prof.enabled);
+  State.categoryOrder = [...prof.order];
+  saveCategoryState();
+  renderCategoryList();
+  renderTable();
+  document.getElementById('profileInfo').textContent = `Profil "${name}" geladen (${prof.enabled.length} Kategorien).`;
+}
+
+function deleteProfile(name) {
+  if (!name || !State.profiles[name]) return;
+  if (!confirm(`Profil "${name}" wirklich löschen?`)) return;
+  delete State.profiles[name];
+  saveProfiles();
+  updateProfileDatalist();
+  document.getElementById('profileInfo').textContent = `Profil "${name}" gelöscht.`;
+}
+
+function updateProfileDatalist() {
+  const dl = document.getElementById('profileList');
+  dl.innerHTML = Object.keys(State.profiles).map(n => `<option value="${n}">`).join('');
+}
+
+// ===== TABELLE KOPIEREN =====
+
+/**
+ * Kopiert die Tabelle als HTML in die Zwischenablage (für Word).
+ * Word interpretiert kopiertes HTML als formatierte Tabelle.
+ */
+async function copyTableAsHTML() {
+  const table = document.querySelector('.result-table');
+  if (!table) {
+    alert('Keine Tabelle zum Kopieren vorhanden.');
+    return;
+  }
+  try {
+    // Klone die Tabelle und entferne Inline-Stile für saubere Word-Übernahme
+    const clone = table.cloneNode(true);
+    const html = '<table border="1" cellspacing="0" cellpadding="4" style="border-collapse:collapse;">' + clone.innerHTML + '</table>';
+
+    const blobHtml = new Blob([html], { type: 'text/html' });
+    const blobText = new Blob([tableToText()], { type: 'text/plain' });
+    await navigator.clipboard.write([
+      new ClipboardItem({
+        'text/html': blobHtml,
+        'text/plain': blobText,
+      })
+    ]);
+    showCopyFeedback('Tabelle kopiert! In Word mit Strg+V einfügen.');
+  } catch (err) {
+    // Fallback: nur Text
+    try {
+      await navigator.clipboard.writeText(tableToText());
+      showCopyFeedback('Tabelle als Text kopiert (Formatierung evtl. eingeschränkt).');
+    } catch (err2) {
+      alert('Kopieren fehlgeschlagen: ' + err2.message);
+    }
+  }
+}
+
+/**
+ * Kopiert als Tab-getrennte Werte (TSV) - Alternative für Excel/Word
+ */
+async function copyTableAsTSV() {
+  const tsv = tableToTSV();
+  if (!tsv) {
+    alert('Keine Daten zum Kopieren.');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(tsv);
+    showCopyFeedback('TSV kopiert! In Word/Excel einfügen mit Strg+V.');
+  } catch (err) {
+    alert('Kopieren fehlgeschlagen: ' + err.message);
+  }
+}
+
+function tableToText() {
+  const plants = getSelectedPlants();
+  const cats = getEnabledOrderedCategories();
+  if (plants.length === 0 || cats.length === 0) return '';
+
+  const headers = cats.map(c => c.label);
+  const rows = plants.map(p => cats.map(c => {
+    let v = getPlantValue(p, c.key);
+    if (v === null || v === undefined) v = '';
+    return String(v).replace(/\n/g, ' ');
+  }));
+
+  return [headers, ...rows].map(r => r.join('\t')).join('\n');
+}
+
+function tableToTSV() {
+  return tableToText();
+}
+
+function showCopyFeedback(msg) {
+  const btn = document.getElementById('btnCopyTable');
+  const original = btn.textContent;
+  btn.textContent = '✓ Kopiert!';
+  btn.style.background = '#43a047';
+  btn.style.color = '#fff';
+  setTimeout(() => {
+    btn.textContent = original;
+    btn.style.background = '';
+    btn.style.color = '';
+  }, 2000);
+  // Auch kurze Toast-Message
+  console.log(msg);
+}
+
+// ===== CSV EXPORT =====
+function exportCSV() {
+  const plants = getSelectedPlants();
+  const cats = getEnabledOrderedCategories();
+  if (plants.length === 0) {
+    alert('Keine Daten zum Exportieren.');
+    return;
+  }
+  const headers = cats.map(c => `"${c.label}"`);
+  const rows = plants.map(p => cats.map(c => {
+    let v = getPlantValue(p, c.key);
+    if (v === null || v === undefined) v = '';
+    return `"${String(v).replace(/"/g, '""')}"`;
+  }));
+  const csv = [headers, ...rows].map(r => r.join(';')).join('\n');
+  const bom = '\uFEFF'; // BOM für Excel UTF-8
+  const blob = new Blob([bom + csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `pflanzen_tabelle_${new Date().toISOString().slice(0,10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// ===== IMPORT / EXPORT DATENBANK =====
+function exportDatabase() {
+  const blob = new Blob([JSON.stringify(State.plants, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `pflanzendatenbank_${new Date().toISOString().slice(0,10)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function importDatabase(file) {
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try {
+      const data = JSON.parse(e.target.result);
+      if (!Array.isArray(data)) {
+        alert('Ungültiges Format: Erwartet wird ein JSON-Array von Pflanzen.');
+        return;
+      }
+      // Validierung: code muss vorhanden sein
+      const valid = data.filter(p => p.code && p.scientificName);
+      if (valid.length === 0) {
+        alert('Keine gültigen Pflanzen gefunden. Jede Pflanze braucht mind. "code" und "scientificName".');
+        return;
+      }
+      if (valid.length < data.length) {
+        console.warn(`${data.length - valid.length} Einträge übersprungen (ungültig).`);
+      }
+      // Merge: existierende Pflanzen updaten, neue hinzufügen
+      const existing = new Map(State.plants.map(p => [p.code, p]));
+      for (const np of valid) {
+        existing.set(np.code, { ...existing.get(np.code), ...np });
+      }
+      State.plants = [...existing.values()];
+      savePlants(State.plants);
+      renderSearchResults(document.getElementById('searchInput').value);
+      renderTable();
+      alert(`${valid.length} Pflanzen importiert. Datenbank hat jetzt ${State.plants.length} Pflanzen.`);
+    } catch (err) {
+      alert('Import fehlgeschlagen: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+}
+
+// ===== EVENT LISTENERS =====
+function setupEventListeners() {
+  // Suche
+  const searchInput = document.getElementById('searchInput');
+  let debounceTimer;
+  searchInput.addEventListener('input', () => {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => renderSearchResults(searchInput.value), 200);
+  });
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      // Bei genau einem Ergebnis: direkt hinzufügen
+      const results = searchPlants(searchInput.value);
+      if (results.length === 1) {
+        addToSelection(results[0].code);
+        searchInput.value = '';
+        renderSearchResults('');
+      }
+    }
+  });
+
+  document.getElementById('btnClearSearch').addEventListener('click', () => {
+    searchInput.value = '';
+    renderSearchResults('');
+    searchInput.focus();
+  });
+
+  // Auswahl leeren
+  document.getElementById('btnClearSelection').addEventListener('click', clearSelection);
+
+  // Kategorien: Alle / Keine
+  document.getElementById('btnAllCategories').addEventListener('click', () => {
+    State.enabledCategories = new Set(CATEGORIES.map(c => c.key));
+    saveCategoryState();
+    renderCategoryList();
+    renderTable();
+  });
+  document.getElementById('btnNoCategories').addEventListener('click', () => {
+    State.enabledCategories = new Set();
+    saveCategoryState();
+    renderCategoryList();
+    renderTable();
+  });
+
+  // Kategorie-Suche
+  document.getElementById('categorySearch').addEventListener('input', () => {
+    renderCategoryList();
+  });
+
+  // Tabelle kopieren
+  document.getElementById('btnCopyTable').addEventListener('click', copyTableAsHTML);
+  document.getElementById('btnCopyTsv').addEventListener('click', copyTableAsTSV);
+
+  // CSV Export
+  document.getElementById('btnExportCsv').addEventListener('click', exportCSV);
+
+  // Profile
+  document.getElementById('btnSaveProfile').addEventListener('click', () => {
+    saveProfile(document.getElementById('profileName').value);
+  });
+  document.getElementById('btnLoadProfile').addEventListener('click', () => {
+    loadProfile(document.getElementById('profileName').value);
+  });
+  document.getElementById('btnDeleteProfile').addEventListener('click', () => {
+    deleteProfile(document.getElementById('profileName').value);
+  });
+
+  // Import / Export
+  document.getElementById('btnExport').addEventListener('click', exportDatabase);
+  document.getElementById('btnImport').addEventListener('click', () => {
+    document.getElementById('fileInput').click();
+  });
+  document.getElementById('fileInput').addEventListener('change', (e) => {
+    if (e.target.files[0]) importDatabase(e.target.files[0]);
+    e.target.value = ''; // Reset für erneuten Import
+  });
+
+  // Tastaturkürzel
+  document.addEventListener('keydown', (e) => {
+    // Strg+C im Tabellenbereich: Tabelle kopieren (wenn nichts selektiert)
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Shift+C') {
+      e.preventDefault();
+      copyTableAsHTML();
+    }
+  });
+}
+
+// ===== START =====
+document.addEventListener('DOMContentLoaded', init);

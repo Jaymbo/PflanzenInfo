@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+
+# Log files
+*_log.txt
+*.log
+
+# Raw HTML downloads (groß, nicht nötig für App-Betrieb)
+data/raw/
+
+# Zwischendateien (nur das finale Merge-Ergebnis wird versioniert)
+data/species_list.json
+data/flora_austriaca_detail.json
+data/boku_zeigerwerte.json
+data/infoflora_parsed.json
+data/iflora_parsed.json
+data/schutzstatus_legal.json
+data/rote_liste_2022.json
+
+# Temp
+*.tmp
+*.bak
