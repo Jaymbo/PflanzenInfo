@@ -18,15 +18,17 @@ python3 -m http.server 8765
 
 | Funktion | Beschreibung |
 |----------|-------------|
-| **Suche** | 6-Buchstaben-Code (3× Gattung + 3× Art, z.B. `Pruavi` = *Prunus avium*) oder Volltextsuche |
+| **Suche** | 6-Buchstaben-Code (3× Gattung + 3× Art, z.B. `Pruavi` = *Prunus avium*) – auch mit Leerzeichen (`cor ave`), umlaut- und tippfehlertolerant – oder Volltextsuche |
 | **Auswahl** | Pflanzen per Klick zur Liste hinzufügen/entfernen |
-| **Kategorien** | 74 Spalten konfigurierbar: Taxonomie, Schutz & Gefährdung, Zeigerwerte (Landolt/Ellenberg numerisch & textlich), Vegetation, Ökologie, Verbreitung |
+| **Kategorien** | 73 Spalten konfigurierbar: Taxonomie, Schutz & Gefährdung, Zeigerwerte (Landolt/Ellenberg numerisch & textlich), Vegetation, Ökologie, Verbreitung |
+| **Ausblenden** | Nicht benötigte Kategorien per 🗑 ausblenden (z.B. Schweizer Rote Liste); jederzeit über „↩ Einblenden“ zurückholen |
 | **Sortierung** | Spaltenreihenfolge per Drag & Drop ändern |
 | **Profile** | Kategorie-Konfigurationen speichern und wiederverwenden |
 | **Tabelle kopieren** | HTML-Tabelle in Zwischenablage → in Word mit Strg+V als formatierte Tabelle einfügen |
 | **TSV/CSV** | Alternative Exportformate für Excel |
 | **Verlauf** | Letzte 30 Auswahlen/Konfigurationen – mit einem Klick wiederherstellbar |
-| **Import/Export** | Pflanzendatenbank als JSON exportieren/importieren, manuell erweiterbar |
+| **Import/Export** | Pflanzendatenbank als JSON exportieren/importieren, manuell erweiterbar (Merge-Schlüssel: `edvCode`, da `code` nicht eindeutig ist) |
+| **KI-Liste** | Von einer KI (via MCP-Server `pflanzen_mcp.py`, stdio oder Streamable HTTP – ChatGPT/Claude) befüllte Pflanzenliste aus `data/ki_liste.json` in die Auswahl laden – siehe [docs/MCP_ANLEITUNG.md](docs/MCP_ANLEITUNG.md) |
 | **Quellenangaben** | Jede Information ist mit ihrer Datenquelle verknüpft (Tooltip über Zellen, Legende unter Tabelle) |
 
 ## Datenpipeline
@@ -140,9 +142,12 @@ Davina_Projekt/
 ├── css/style.css                 # Styling
 ├── js/
 │   ├── sources.js                # Datenquellen-Definitionen (15 Quellen)
-│   ├── categories.js             # Kategorien/Spalten-Definitionen (74 Spalten)
+│   ├── categories.js             # Kategorien/Spalten-Definitionen (73 Spalten)
 │   ├── data.js                   # Beispieldaten (Fallback)
+│   ├── search.js                 # Suchlogik (normalisiert, testbar)
 │   └── app.js                    # Anwendungslogik
+├── pflanzen_mcp.py               # MCP-Server (stdio & Streamable HTTP) für KI-Anbindung → ki_liste.json
+├── docs/MCP_ANLEITUNG.md         # Einrichtung & Nutzung des MCP-Servers (ChatGPT/Claude, Tunnel/HTTP)
 ├── scraper.py                    # Flora-Austriaca Scraper
 ├── boku_zeigerwerte.py           # BOKU Excel → JSON
 ├── download_infoflora.py         # InfoFlora HTML-Downloader
@@ -152,6 +157,9 @@ Davina_Projekt/
 ├── build_schutzstatus.py         # FFH/Berner/CITES Schutzstatus
 ├── build_rote_liste_2022.py      # Rote Liste 2022 aus Burgenland-PDF
 ├── merge_data.py                 # Merged alle Quellen → flora_austriaca_full.json
+├── tests/
+│   ├── search.test.js            # Tests der Suchlogik (node tests/search.test.js)
+│   └── test_pflanzen_mcp.py      # Tests des MCP-Servers (python3 tests/test_pflanzen_mcp.py)
 ├── data/
 │   ├── species_list.json         # 10.233 Arten (Flora-Austriaca)
 │   ├── flora_austriaca_detail.json  # Detaildaten aller Arten
@@ -161,6 +169,7 @@ Davina_Projekt/
 │   ├── schutzstatus_legal.json   # FFH/Berner/CITES
 │   ├── rote_liste_2022.json      # Rote Liste 2022 (IUCN)
 │   ├── flora_austriaca_full.json # Finaler Merge (~10.230 Pflanzen, ~28MB)
+│   ├── ki_liste.json             # KI-Liste (nicht versioniert, wird von pflanzen_mcp.py angelegt)
 │   └── raw/                      # Rohe HTML-Seiten
 │       ├── infoflora/pages/      # ~10.250 HTML-Seiten
 │       └── iflora/pages/         # ~2.935 HTML-Seiten

@@ -47,6 +47,19 @@ Else
     WshShell.Run "cmd /c """ & pythonExe & """ -m http.server 8765 --directory """ & appDir & """", 0, False
 End If
 
+' Falls noch keine KI-Liste existiert, leere anlegen (damit "KI-Liste laden"
+' mit einer klaren Meldung statt eines 404-Fehlers startet)
+kiListe = appDir & "\data\ki_liste.json"
+If Not Fso.FileExists(kiListe) Then
+    If Fso.FolderExists(appDir & "\data") Then
+        On Error Resume Next
+        Set f = Fso.CreateTextFile(kiListe, True, True)
+        f.Write "{""updatedAt"": null, ""items"": []}" & vbCrLf
+        f.Close
+        On Error GoTo 0
+    End If
+End If
+
 ' Warte kurz bis der Server hochgefahren ist
 WScript.Sleep 1500
 

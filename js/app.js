@@ -21,6 +21,7 @@ const State = {
   categories: [],       // Aktive Kategorien-Reihenfolge [{key, label, group, source, on}]
   categoryOrder: [],    // Reihenfolge der Keys
   enabledCategories: new Set(), // Welche sind aktiviert
+  hiddenCategories: new Set(),  // Dauerhaft ausgeblendete Kategorien (aus der Liste entfernt)
   history: [],          // Verlauf
   profiles: {},         // Gespeicherte Kategorie-Profile
 };
@@ -29,6 +30,7 @@ const State = {
 function init() {
   // Daten laden - versuche zuerst die große Datenbankdatei zu laden
   loadPlantsAsync().then(() => {
+    applyStoredImports();
     State.profiles = loadProfiles();
     State.history = loadHistory();
 
@@ -57,10 +59,14 @@ function updatePlantCount() {
 }
 
 // ===== DATEN LADEN/SPEICHERN =====
+// Die komplette Datenbank (~31 MB) passt nicht in localStorage (Limit ~5 MB).
+// Deshalb wird nur das Import-Delta gespeichert: die per JSON-Import neu
+// hinzugefügten oder geänderten Pflanzen (pflanzenInfo_imports).
+const IMPORTS_STORAGE_KEY = 'pflanzenInfo_imports';
+
 function loadPlantsAsync() {
   return new Promise((resolve) => {
-    // Prüfe Datenbank-Version – wenn veraltet, ignoriere localStorage
-    const DB_VERSION = '2024-karrer-v6-sources-fix';
+    const DB_VERSION = '2024-karrer-v7-imports';
     const storedVersion = localStorage.getItem('pflanzenInfo_dbVersion');
 
     // Bei Versionswechsel: Kategorie-Konfiguration zurücksetzen,
@@ -70,20 +76,10 @@ function loadPlantsAsync() {
       localStorage.removeItem('pflanzenInfo_enabledCategories');
       console.log('DB-Version aktualisiert – Kategorie-Konfiguration zurückgesetzt');
     }
+    // Alte, zu große Komplettkopie entfernen (blockiert sonst localStorage)
+    try { localStorage.removeItem('pflanzenInfo_plants'); } catch(e) {}
 
-    // 1. Versuche localStorage (nur wenn Version passt)
-    if (storedVersion === DB_VERSION) {
-      const stored = localStorage.getItem('pflanzenInfo_plants');
-      if (stored) {
-        try {
-          State.plants = JSON.parse(stored);
-          console.log(`Geladen aus localStorage: ${State.plants.length} Pflanzen`);
-          resolve();
-          return;
-        } catch(e) {}
-      }
-    }
-    // 2. Versuche die große Datenbankdatei zu laden
+    // 1. Datenbankdatei laden
     fetch('data/flora_austriaca_full.json')
       .then(r => {
         if (!r.ok) throw new Error('Datei nicht gefunden');
@@ -92,25 +88,63 @@ function loadPlantsAsync() {
       .then(data => {
         State.plants = data;
         console.log(`Geladen aus flora_austriaca_full.json: ${State.plants.length} Pflanzen`);
-        // Speichere in localStorage für zukünftige Sessions (nur wenn es passt)
-        try {
-          savePlants(State.plants);
-          localStorage.setItem('pflanzenInfo_dbVersion', DB_VERSION);
-        } catch(e) { /* localStorage evtl. voll – nicht kritisch */ }
+        try { localStorage.setItem('pflanzenInfo_dbVersion', DB_VERSION); } catch(e) {}
         resolve();
       })
       .catch(() => {
-        // 3. Fallback: Beispieldaten aus data.js
+        // 2. Fallback: Beispieldaten aus data.js
         console.log('Fallback auf Beispieldaten');
         State.plants = [...SAMPLE_PLANTS];
-        try { savePlants(State.plants); } catch(e) {}
         resolve();
       });
   });
 }
 
-function savePlants(plants) {
-  localStorage.setItem('pflanzenInfo_plants', JSON.stringify(plants));
+/**
+ * Lädt gespeicherte Importe und wendet sie auf die Basis-Datenbank an.
+ * @returns {Map<string, object>} Merge-Key → importierte Pflanze
+ */
+function loadStoredImports() {
+  const stored = localStorage.getItem(IMPORTS_STORAGE_KEY);
+  if (!stored) return new Map();
+  try {
+    const data = JSON.parse(stored);
+    if (!Array.isArray(data)) return new Map();
+    const map = new Map();
+    for (const plant of data) {
+      if (plant && plant.code && plant.scientificName) {
+        map.set(plantMergeKey(plant), plant);
+      }
+    }
+    return map;
+  } catch(e) {
+    return new Map();
+  }
+}
+
+/**
+ * Speichert das Import-Delta. Gibt false zurück, wenn localStorage voll ist
+ * (Änderungen bleiben dann nur für die laufende Sitzung erhalten).
+ */
+function saveStoredImports(deltaMap) {
+  try {
+    localStorage.setItem(IMPORTS_STORAGE_KEY, JSON.stringify([...deltaMap.values()]));
+    return true;
+  } catch(e) {
+    console.warn('Import-Delta konnte nicht gespeichert werden (localStorage voll):', e);
+    return false;
+  }
+}
+
+function applyStoredImports() {
+  const delta = loadStoredImports();
+  if (delta.size === 0) return;
+  const existing = new Map(State.plants.map(p => [plantMergeKey(p), p]));
+  for (const [key, plant] of delta) {
+    existing.set(key, { ...existing.get(key), ...plant });
+  }
+  State.plants = [...existing.values()];
+  console.log(`${delta.size} gespeicherte Import-Änderungen angewendet`);
 }
 
 function loadProfiles() {
@@ -168,11 +202,49 @@ function initCategories() {
       State.categoryOrder.push(c.key);
     }
   });
+
+  // Ausgeblendete Kategorien laden (nur bekannte Keys übernehmen)
+  State.hiddenCategories = new Set();
+  const storedHidden = localStorage.getItem('pflanzenInfo_hiddenCategories');
+  if (storedHidden) {
+    try {
+      const keys = JSON.parse(storedHidden);
+      if (Array.isArray(keys)) {
+        keys.forEach(k => {
+          if (getCatDef(k)) State.hiddenCategories.add(k);
+        });
+      }
+    } catch(e) { /* ignorieren – dann ist nichts ausgeblendet */ }
+  }
 }
 
 function saveCategoryState() {
   localStorage.setItem('pflanzenInfo_categoryOrder', JSON.stringify(State.categoryOrder));
   localStorage.setItem('pflanzenInfo_enabledCategories', JSON.stringify([...State.enabledCategories]));
+  localStorage.setItem('pflanzenInfo_hiddenCategories', JSON.stringify([...State.hiddenCategories]));
+}
+
+function hideCategory(key) {
+  if (!getCatDef(key)) return;
+  State.hiddenCategories.add(key);
+  State.enabledCategories.delete(key);
+  saveCategoryState();
+  renderCategoryList();
+  renderTable();
+}
+
+function showHiddenCategories() {
+  State.hiddenCategories.clear();
+  saveCategoryState();
+  renderCategoryList();
+  renderTable();
+}
+
+function updateShowHiddenButton() {
+  const btn = document.getElementById('btnShowHiddenCategories');
+  if (!btn) return;
+  btn.style.display = State.hiddenCategories.size > 0 ? '' : 'none';
+  btn.textContent = `↩ Einblenden (${State.hiddenCategories.size})`;
 }
 
 function getCatDef(key) {
@@ -184,30 +256,14 @@ function getOrderedCategories() {
 }
 
 function getEnabledOrderedCategories() {
-  return getOrderedCategories().filter(c => State.enabledCategories.has(c.key));
+  return getOrderedCategories().filter(c => State.enabledCategories.has(c.key) && !State.hiddenCategories.has(c.key));
 }
 
 // ===== SUCHE =====
+// Suchlogik liegt in js/search.js (PlantSearch) – auch mit Leerzeichen im Code
+// ("cor ave" → Corave) und wortweiser Volltextsuche.
 function searchPlants(query) {
-  if (!query || query.trim().length === 0) return [];
-  const q = query.trim().toLowerCase();
-  const results = [];
-  for (const plant of State.plants) {
-    // 6-Buchstaben-Code (case-insensitive)
-    if (plant.code && plant.code.toLowerCase().startsWith(q)) {
-      results.push(plant);
-      continue;
-    }
-    // Volltextsuche in verschiedenen Feldern
-    const haystack = [
-      plant.scientificName, plant.germanName, plant.family,
-      plant.genus, plant.synonyms, plant.author
-    ].filter(Boolean).join(' ').toLowerCase();
-    if (haystack.includes(q)) {
-      results.push(plant);
-    }
-  }
-  return results;
+  return PlantSearch.searchPlants(State.plants, query);
 }
 
 // ===== AUSWAHL =====
@@ -347,8 +403,9 @@ function renderSelection() {
 // --- Kategorien-Liste ---
 function renderCategoryList() {
   const container = document.getElementById('categoryList');
+  updateShowHiddenButton();
   const filter = (document.getElementById('categorySearch')?.value || '').toLowerCase();
-  const cats = getOrderedCategories();
+  const cats = getOrderedCategories().filter(c => !State.hiddenCategories.has(c.key));
   const visibleCats = filter ? cats.filter(c =>
     c.label.toLowerCase().includes(filter) || c.group.toLowerCase().includes(filter)
   ) : cats;
@@ -359,6 +416,7 @@ function renderCategoryList() {
       <input type="checkbox" id="cat_${c.key}" ${State.enabledCategories.has(c.key) ? 'checked' : ''}>
       <label for="cat_${c.key}">${c.label}</label>
       <span class="cat-group" title="${SOURCES[c.source]?.name || ''}">${c.group}</span>
+      <button class="cat-hide" data-hide="${c.key}" title="Kategorie ausblenden (nicht mehr anzeigen)">🗑</button>
     </div>
   `).join('');
 
@@ -370,6 +428,15 @@ function renderCategoryList() {
       else State.enabledCategories.delete(key);
       saveCategoryState();
       renderTable();
+    });
+  });
+
+  // Ausblenden-Handler
+  container.querySelectorAll('button[data-hide]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      hideCategory(btn.dataset.hide);
     });
   });
 
@@ -731,7 +798,7 @@ function importDatabase(file) {
         return;
       }
       // Validierung: code muss vorhanden sein
-      const valid = data.filter(p => p.code && p.scientificName);
+      const valid = data.filter(p => p && p.code && p.scientificName);
       if (valid.length === 0) {
         alert('Keine gültigen Pflanzen gefunden. Jede Pflanze braucht mind. "code" und "scientificName".');
         return;
@@ -739,21 +806,120 @@ function importDatabase(file) {
       if (valid.length < data.length) {
         console.warn(`${data.length - valid.length} Einträge übersprungen (ungültig).`);
       }
-      // Merge: existierende Pflanzen updaten, neue hinzufügen
-      const existing = new Map(State.plants.map(p => [p.code, p]));
+      // Merge: gleiche Pflanze = gleicher edvCode (eindeutig); code allein ist
+      // nicht eindeutig (mehrere Arten/Unterarten teilen sich einen 6-Buchstaben-Code).
+      const existing = new Map(State.plants.map(p => [plantMergeKey(p), p]));
+      const delta = loadStoredImports();
       for (const np of valid) {
-        existing.set(np.code, { ...existing.get(np.code), ...np });
+        const key = plantMergeKey(np);
+        existing.set(key, { ...existing.get(key), ...np });
+        // Nur die importierten Pflanzen als Delta speichern (nicht die 31 MB Gesamt-DB)
+        delta.set(key, np);
       }
       State.plants = [...existing.values()];
-      savePlants(State.plants);
+      const persisted = saveStoredImports(delta);
+      updatePlantCount();
       renderSearchResults(document.getElementById('searchInput').value);
+      renderSelection();
       renderTable();
-      alert(`${valid.length} Pflanzen importiert. Datenbank hat jetzt ${State.plants.length} Pflanzen.`);
+      let msg = `${valid.length} Pflanzen importiert. Datenbank hat jetzt ${State.plants.length} Pflanzen.`;
+      if (!persisted) {
+        msg += '\n\nHinweis: Speicher voll – Änderungen bleiben nur für diese Sitzung erhalten.';
+      }
+      alert(msg);
     } catch (err) {
       alert('Import fehlgeschlagen: ' + err.message);
     }
   };
   reader.readAsText(file);
+}
+
+/**
+ * Eindeutiger Schlüssel für den Import-Merge: edvCode, sonst code + Name.
+ * (Der 6-Buchstaben-Code ist nicht eindeutig – 10.230 Pflanzen teilen sich 7.641 Codes.)
+ */
+function plantMergeKey(p) {
+  if (p && p.edvCode) return 'edv:' + String(p.edvCode);
+  return 'code:' + String(p && p.code) + '|' + String(p && p.scientificName);
+}
+
+// ===== KI-LISTE LADEN =====
+/**
+ * Lädt data/ki_liste.json (befüllt durch den MCP-Server pflanzen_mcp.py)
+ * und übernimmt die Pflanzen als Auswahl.
+ */
+function loadKiList() {
+  fetch('data/ki_liste.json', { cache: 'no-store' })
+    .then(r => {
+      if (r.status === 404) {
+        const err = new Error('noch keine KI-Liste vorhanden');
+        err.noFile = true;
+        throw err;
+      }
+      if (!r.ok) throw new Error('ki_liste.json konnte nicht geladen werden');
+      return r.json();
+    })
+    .then(data => {
+      const rawItems = Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : null);
+      if (!rawItems) {
+        alert('ki_liste.json hat ungültiges Format (Liste "items" erwartet).');
+        return;
+      }
+      const byEdv = new Map();
+      const byCode = new Map();
+      for (const p of State.plants) {
+        if (p.edvCode) byEdv.set(String(p.edvCode), p);
+        if (p.code) {
+          if (!byCode.has(p.code.toLowerCase())) byCode.set(p.code.toLowerCase(), []);
+          byCode.get(p.code.toLowerCase()).push(p);
+        }
+      }
+      const codes = [];
+      const missing = [];
+      for (const item of rawItems) {
+        let plant = null;
+        if (item && item.edvCode && byEdv.has(String(item.edvCode))) {
+          plant = byEdv.get(String(item.edvCode));
+        } else if (item && item.code && byCode.has(String(item.code).toLowerCase())) {
+          plant = byCode.get(String(item.code).toLowerCase())[0];
+        }
+        if (!plant) {
+          missing.push(item && (item.scientificName || item.code) || '?');
+          continue;
+        }
+        if (!codes.includes(plant.code)) codes.push(plant.code);
+      }
+      State.selection = codes;
+      addHistoryEntry();
+      renderSelection();
+      renderTable();
+      updateSearchResultsHighlight();
+      const updated = data && data.updatedAt ? ' (Stand: ' + formatDateTime(data.updatedAt) + ')' : '';
+      let msg = `${codes.length} Pflanzen aus KI-Liste geladen${updated}.`;
+      if (missing.length > 0) {
+        msg += `\nNicht gefunden (${missing.length}): ${missing.slice(0, 10).join(', ')}`;
+      }
+      alert(msg);
+    })
+    .catch(err => {
+      if (err.noFile) {
+        alert('Es gibt noch keine KI-Liste (data/ki_liste.json).\n\n' +
+          'Bitte zuerst mit der KI (MCP-Server pflanzen_mcp.py) Pflanzen eintragen – ' +
+          'Anleitung: docs/MCP_ANLEITUNG.md');
+        return;
+      }
+      alert('KI-Liste konnte nicht geladen werden: ' + err.message +
+        '\n\nHinweis: Dafür muss die App über start.vbs/start.bat (lokaler Server) laufen.');
+    });
+}
+
+function formatDateTime(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString('de-AT', {
+    day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit'
+  });
 }
 
 // ===== EVENT LISTENERS =====
@@ -800,6 +966,7 @@ function setupEventListeners() {
     renderCategoryList();
     renderTable();
   });
+  document.getElementById('btnShowHiddenCategories').addEventListener('click', showHiddenCategories);
 
   // Kategorie-Suche
   document.getElementById('categorySearch').addEventListener('input', () => {
@@ -823,6 +990,9 @@ function setupEventListeners() {
   document.getElementById('btnDeleteProfile').addEventListener('click', () => {
     deleteProfile(document.getElementById('profileName').value);
   });
+
+  // KI-Liste
+  document.getElementById('btnLoadKiList').addEventListener('click', loadKiList);
 
   // Import / Export
   document.getElementById('btnExport').addEventListener('click', exportDatabase);

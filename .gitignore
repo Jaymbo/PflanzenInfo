@@ -21,3 +21,6 @@ data/rote_liste_2022.json
 # Temp
 *.tmp
 *.bak
+
+# Von der KI erzeugte Pflanzenliste (lokale Daten, nicht versionieren)
+data/ki_liste.json

@@ -239,6 +239,17 @@ table.result-table td.scientific { font-style: italic; }
 .category-item label { flex: 1; cursor: pointer; font-size: 13px; }
 .category-item input[type="checkbox"] { accent-color: var(--green-mid); }
 .category-item .cat-group { font-size: 10px; color: var(--text-muted); }
+.category-item .cat-hide {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0 2px;
+  opacity: .45;
+  transition: opacity .12s, color .12s;
+}
+.category-item .cat-hide:hover { opacity: 1; color: var(--danger); }
 
 /* ===== SUB SECTIONS ===== */
 .sub-section { margin-top: 14px; flex-shrink: 0; }

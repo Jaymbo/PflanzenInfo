@@ -43,18 +43,36 @@
 5. VERWENDUNG
    ───────────
    • Suche:   3 Buchstaben Gattung + 3 Buchstaben Art
-              (z. B. Pruavi = Prunus avium)
-              oder Volltextsuche nach Pflanzennamen.
+              (z. B. Pruavi = Prunus avium) – auch mit
+              Leerzeichen (cor ave) und ohne Rücksicht auf
+              Umlaute/Schreibfehler – oder Volltextsuche
+              nach Pflanzennamen.
 
    • Auswahl: Pflanzen anklicken → landen in der Tabelle.
 
    • Spalten: Kategorien an/abschalten, Reihenfolge per
-              Drag & Drop ändern.
+              Drag & Drop ändern. Nicht benötigte Spalten
+              (z. B. Schweizer Rote Liste) lassen sich über
+              🗑 dauerhaft ausblenden; „↩ Einblenden“ holt
+              sie zurück.
 
    • Kopieren: "Tabelle kopieren" → in Word mit Strg+V
                als formatierte Tabelle einfügen.
 
    • Export:   CSV-Datei für Excel oder JSON für Backup.
+               JSON kann über "📥 Import" wieder eingelesen
+               werden (neue/geänderte Pflanzen ergänzen die
+               Datenbank; bestehende werden aktualisiert,
+               z. B. wenn ein Feld in der JSON-Datei geändert
+               wurde). Hinweis: Die Änderungen bleiben im
+               Browser gespeichert und werden beim nächsten
+               Start automatisch wieder angewendet.
+
+   • KI-Liste: Mit dem MCP-Server pflanzen_mcp.py kann eine
+               KI (z. B. aus handschriftlichen Notizen)
+               Pflanzen eintragen. Danach "🤖 KI-Liste laden"
+               anklicken → Pflanzen erscheinen in der Auswahl.
+               Einrichtung: siehe docs/MCP_ANLEITUNG.md.
 
 
 6. UPDATES INSTALLIEREN
