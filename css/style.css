@@ -676,3 +676,19 @@ table.result-table td.ev-manual { background-color: #eaf2fc !important; }
 table.result-table td.ev-uncertain { background-color: #fff3e0 !important; }
 .danger-btn { color: var(--danger) !important; border-color: #e3c0c0 !important; }
 .danger-btn:hover { background: var(--danger-soft) !important; }
+
+/* ===== Aktuelle Quelle im Bearbeiten-Dialog ===== */
+.current-source {
+  margin: 0 0 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: #f8fbf8;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.current-source b { color: var(--green-dark); }
+.current-source .cs-label { display: block; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .3px; color: var(--text-muted); margin-bottom: 2px; }
+.current-source a { color: var(--green-dark); text-decoration: underline; text-underline-offset: 2px; word-break: break-all; }
+.current-source .cs-muted { color: var(--text-muted); }

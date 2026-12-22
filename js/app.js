@@ -1430,6 +1430,7 @@ function setupCellEditing() {
   if (!modal) return;
   const title = document.getElementById('cellEditTitle');
   const subtitle = document.getElementById('cellEditSubtitle');
+  const currentSourceEl = document.getElementById('cellEditCurrentSource');
   const valueEl = document.getElementById('cellEditValue');
   const evidenceEl = document.getElementById('cellEditEvidence');
   const pageEl = document.getElementById('cellEditPage');
@@ -1455,11 +1456,53 @@ function setupCellEditing() {
     title.textContent = 'Eintrag bearbeiten: ' + cat.label;
     subtitle.textContent = `${plant.scientificName}${plant.code ? ' (' + plant.code + ')' : ''} · ${cat.group || ''}`;
     valueEl.value = (val === null || val === undefined || val === '—') ? '' : String(val);
-    evidenceEl.value = (meta && meta.evidence) || ((meta && (meta.url || meta.source)) ? 'source' : 'manual');
-    pageEl.value = (meta && meta.page) ? String(meta.page) : '';
-    urlEl.value = (meta && meta.url) ? String(meta.url) : '';
-    sourceEl.value = (meta && meta.source) ? String(meta.source) : '';
-    noteEl.value = (meta && meta.note) ? String(meta.note) : '';
+
+    // Aktuelle Herkunft/Quelle ermitteln und im Dialog anzeigen
+    const srcId = plant._sources?.[catKey] || cat.source;
+    const srcObj = SOURCES[srcId] || SOURCES[cat.source] || null;
+    const metaSourceObj = meta && meta.source ? SOURCES[meta.source] : null;
+    let currentUrl = (meta && meta.url) || (metaSourceObj && metaSourceObj.url) || (!meta && srcObj ? srcObj.url : '') || '';
+    let currentSourceName = (meta && meta.source) ? (metaSourceObj?.name || meta.source) : (srcObj?.name || '');
+    let currentCitation = (meta && meta.citation) || (metaSourceObj?.citation) || (!meta && srcObj ? srcObj.citation : '') || '';
+    let currentPage = (meta && meta.page) || '';
+    let currentNote = (meta && meta.note) || '';
+    const evidence = (meta && meta.evidence) || (meta ? ((meta.url || meta.source) ? 'source' : 'manual') : (srcObj ? 'source' : ''));
+    const evidenceLabels = { source: 'Mit Quelle belegt', manual: 'Manueller Eintrag', uncertain: 'Unsicher' };
+
+    if (currentSourceEl) {
+      const parts = [];
+      const allSources = [];
+      if (catKey === 'quellen' && plant._sources) {
+        for (const id of new Set(Object.values(plant._sources))) {
+          if (SOURCES[id]) allSources.push(SOURCES[id]);
+        }
+      }
+      if (allSources.length > 0) {
+        parts.push('<span class="cs-label">Aktuelle Quellen</span>');
+        parts.push(allSources.map(s => `<b>${escapeHtml(s.name || '')}</b>${s.citation ? ' – ' + escapeHtml(s.citation) : ''}${s.url ? ` <a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.url)}</a>` : ''}`).join('<br>'));
+      } else if (currentSourceName || currentUrl || currentCitation || currentPage || currentNote) {
+        parts.push('<span class="cs-label">Aktuelle Quelle / Herkunft</span>');
+        if (currentSourceName) parts.push(`<b>${escapeHtml(currentSourceName)}</b>`);
+        if (currentCitation) parts.push(escapeHtml(currentCitation));
+        if (currentPage) parts.push('Seite ' + escapeHtml(String(currentPage)));
+        if (currentUrl) {
+          const href = (currentPage && !/#/.test(currentUrl)) ? currentUrl + '#page=' + encodeURIComponent(currentPage) : currentUrl;
+          parts.push(`<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(currentUrl)}</a>`);
+        }
+        if (currentNote) parts.push(escapeHtml(currentNote));
+        if (evidence && evidenceLabels[evidence]) parts.push(`<span class="cs-muted">Nachweis: ${escapeHtml(evidenceLabels[evidence])}</span>`);
+      } else {
+        parts.push('<span class="cs-label">Aktuelle Quelle / Herkunft</span>');
+        parts.push('<span class="cs-muted">Keine Quelle hinterlegt (Basiswert ohne Quellenangabe).</span>');
+      }
+      currentSourceEl.innerHTML = parts.join('<br>');
+    }
+
+    evidenceEl.value = evidence || 'manual';
+    pageEl.value = currentPage ? String(currentPage) : '';
+    urlEl.value = currentUrl || '';
+    sourceEl.value = currentSourceName || '';
+    noteEl.value = currentNote || '';
     if (removeBtn) removeBtn.style.display = meta ? '' : 'none';
     status.textContent = '';
     status.className = 'problem-status';
