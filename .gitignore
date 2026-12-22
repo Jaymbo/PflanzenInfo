@@ -37,3 +37,6 @@ data/problems.json.lock
 # Vorkomprimierte statische Dateien (werden zur Laufzeit erzeugt)
 *.gz
 *.gz.*.tmp
+
+# Online-Importdateien (werden von import_online_data.py bei Bedarf geladen)
+data/imports/

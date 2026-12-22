@@ -202,3 +202,16 @@ hinzufügen.
 - `schutzSalzburg`, `schutzKaernten`
 Die Werte werden nach und nach aus den Quellen-Dokumenten befüllt
 (`pflanzen_set_values` mit `url`/`page`).
+
+**Online-Datenquellen (importiert mit `import_online_data.py`)**
+- Rote Liste Österreich 2022 (Schratt-Ehrendorfer et al., Stapfia 114) – Basis-Datenbank
+- Rote Liste Tirol 2023 (Pagitz et al., Excel des Landes Tirol, Nord-/Osttirol getrennt)
+- Rote Liste Vorarlberg 2016 (Amann, Vorarlberger Naturschutzrat)
+- FFH-Richtlinie: Arten der Anhänge II/IV/V in Österreich (Umweltbundesamt, Stand 2025)
+- Tiroler Naturschutzverordnung 2006 (RIS, Anlagen 1–3)
+- Naturschutzverordnung Vorarlberg § 3 (RIS)
+- Salzburger Pflanzen- und Tierarten-Schutzverordnung 2017, Anlage 1 (RIS)
+- Kärntner Pflanzenartenschutzverordnung, Anlagen I–III (RIS)
+- Biotoptypen Salzburg: Biotopkartierung Salzburg – Revision, Biotoptypen-Steckbriefe 2022
+  (charakteristische Pflanzenarten je Biotoptyp, Kategorie `biotoptypSalzburg`)
+Alle Werte sind mit Quellenlink und – bei PDFs – Seitenzahl hinterlegt.

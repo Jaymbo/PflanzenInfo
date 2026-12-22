@@ -200,3 +200,6 @@ Davina_Projekt/
 |--------|--------|
 | `Enter` (in Suche) | Bei genau 1 Ergebnis: direkt zur Auswahl hinzufügen |
 | `Strg+Shift+C` | Tabelle als HTML kopieren |
+
+## Online-Datenimport
+`import_online_data.py` importiert Rote Listen (Tirol 2023, Vorarlberg 2016), FFH-Anhänge (UBA 2025), die Landes-Schutzverordnungen (Tirol, Vorarlberg, Salzburg, Kärnten) und die Biotoptypen-Steckbriefe Salzburg (charakteristische Pflanzenarten je Biotoptyp) mit Quellenangaben in den gemeinsamen Zustand.
