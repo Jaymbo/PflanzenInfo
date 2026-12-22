@@ -780,6 +780,8 @@ class PflanzenService:
             value = plant.get(key)
             if value not in (None, ""):
                 detail[key] = value
+        if plant.get("_sources"):
+            detail["_sources"] = plant.get("_sources")
         return detail
 
     def tool_get_list(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -1158,8 +1160,12 @@ class PflanzenService:
         key = args.get("key") or slugify_key(label)
         if not isinstance(key, str) or not CATEGORY_KEY_RE.match(key):
             raise ValueError("Ungültiger 'key' (erlaubt: Buchstaben, Ziffern, _, max. 61 Zeichen).")
-        if key in base_category_keys():
-            raise ValueError(f"Kategorie '{key}' existiert bereits in der Basis.")
+        update_existing = bool(args.get("update_existing", False))
+        if key in base_category_keys() and not update_existing:
+            raise ValueError(
+                f"Kategorie '{key}' existiert bereits in der Basis. "
+                "Zum Ändern von Metadaten (z.B. missing_label/missing_note) update_existing=true setzen."
+            )
         group = args.get("group") or "Benutzerdefiniert"
         if not isinstance(group, str):
             raise ValueError("'group' muss ein Text sein.")
@@ -1173,6 +1179,12 @@ class PflanzenService:
         source_info = args.get("source_info")
         if source_info is not None and not isinstance(source_info, dict):
             raise ValueError("'source_info' muss ein Objekt sein.")
+        missing_label = args.get("missing_label")
+        if missing_label is not None and not isinstance(missing_label, str):
+            raise ValueError("'missing_label' muss ein Text sein.")
+        missing_note = args.get("missing_note")
+        if missing_note is not None and not isinstance(missing_note, str):
+            raise ValueError("'missing_note' muss ein Text sein.")
 
         def apply(state: Dict[str, Any]) -> Dict[str, Any]:
             categories = state.setdefault("categories", [])
@@ -1181,6 +1193,14 @@ class PflanzenService:
                 "key": key, "label": label, "group": group, "source": source,
                 "defaultOn": default_on, "description": description[:1000],
             }
+            if missing_label is not None:
+                cat["missing_label"] = missing_label.strip()[:50]
+            elif existing is None:
+                cat["missing_label"] = "?"
+            if missing_note is not None:
+                cat["missing_note"] = missing_note.strip()[:500]
+            elif existing is None:
+                cat["missing_note"] = "Nicht im Dokument vorhanden"
             if existing is not None:
                 existing.update(cat)
                 status = "updated"
@@ -1457,6 +1477,77 @@ class PflanzenService:
             "unknown": unknown,
         }
 
+    def tool_validate_lists(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Prüft alle (oder eine) Listen: sind alle Pflanzen in der Datenbank?"""
+        list_id = args.get("list")
+        if list_id is not None and not isinstance(list_id, str):
+            raise ValueError("'list' muss eine Listen-ID sein.")
+        state = self.store.load()
+        db = self.db
+        by_edv = {str(p.get("edvCode") or "").lower(): p for p in db.plants if p.get("edvCode")}
+        by_code: Dict[str, List[Dict[str, Any]]] = {}
+        for p in db.plants:
+            code = str(p.get("code") or "").lower()
+            if code:
+                by_code.setdefault(code, []).append(p)
+
+        lists = state.get("lists") or {}
+        if list_id is not None:
+            if list_id not in lists:
+                raise ValueError(f"Liste '{list_id}' nicht gefunden.")
+            target_ids = [list_id]
+        else:
+            target_ids = list(lists.keys())
+
+        results = []
+        for lid in target_ids:
+            lst = lists[lid]
+            if not isinstance(lst, dict):
+                continue
+            if lst.get("mode", "manual") == "all":
+                results.append({
+                    "id": lid, "name": lst.get("name", lid), "mode": "all",
+                    "count": len(db.plants), "found": len(db.plants),
+                    "missing_count": 0, "missing": [], "duplicates": [],
+                })
+                continue
+            items = [it for it in (lst.get("items") or []) if isinstance(it, dict)]
+            found = 0
+            missing = []
+            seen = set()
+            duplicates = []
+            for it in items:
+                edv = str(it.get("edvCode") or "").lower()
+                code = str(it.get("code") or "").lower()
+                plant = by_edv.get(edv) if edv else None
+                if plant is None and code:
+                    hits = by_code.get(code)
+                    plant = hits[0] if hits else None
+                if plant is None:
+                    missing.append({
+                        "code": it.get("code", ""),
+                        "edvCode": it.get("edvCode", ""),
+                        "scientificName": it.get("scientificName", ""),
+                    })
+                    continue
+                found += 1
+                key = plant_key(plant)
+                if key in seen:
+                    duplicates.append({
+                        "code": plant.get("code", ""),
+                        "edvCode": str(plant.get("edvCode", "") or ""),
+                        "scientificName": plant.get("scientificName", ""),
+                    })
+                seen.add(key)
+            results.append({
+                "id": lid, "name": lst.get("name", lid),
+                "mode": lst.get("mode", "manual"),
+                "count": len(items), "found": found,
+                "missing_count": len(missing), "missing": missing,
+                "duplicates": duplicates,
+            })
+        return {"lists_checked": len(results), "all_ok": all(r["missing_count"] == 0 for r in results), "lists": results}
+
     def tool_info(self, args: Dict[str, Any]) -> Dict[str, Any]:
         state = self.store.load()
         db = self.db
@@ -1464,7 +1555,9 @@ class PflanzenService:
             "plant_count": len(db.plants),
             "added_plants": len(state.get("plants") or []),
             "custom_categories": [
-                {"key": c.get("key"), "label": c.get("label"), "group": c.get("group")}
+                {"key": c.get("key"), "label": c.get("label"), "group": c.get("group"),
+                 "source": c.get("source"), "missing_label": c.get("missing_label"),
+                 "missing_note": c.get("missing_note")}
                 for c in state.get("categories", []) if isinstance(c, dict)
             ],
             "value_categories": {
@@ -1711,6 +1804,9 @@ def list_tools() -> Dict[str, Any]:
                         "source": {"type": "string", "description": "Quellen-ID (z.B. 'roteListeAT2017')"},
                         "description": {"type": "string", "description": "Beschreibung der Kategorie"},
                         "defaultOn": {"type": "boolean", "description": "Spalte standardmäßig aktiviert"},
+                        "missing_label": {"type": "string", "description": "Anzeige, wenn kein Wert vorhanden ist (Standard bei neuen Kategorien: '?')"},
+                        "missing_note": {"type": "string", "description": "Erklärung, warum kein Wert vorhanden ist (Standard: 'Nicht im Dokument vorhanden')"},
+                        "update_existing": {"type": "boolean", "description": "Metadaten einer bestehenden Basis-Kategorie ändern (z.B. missing_note)"},
                         "source_info": {
                             "type": "object",
                             "description": "Quellenangabe: name, url, citation, license, description",
@@ -1812,6 +1908,20 @@ def list_tools() -> Dict[str, Any]:
                 },
             },
             {
+                "name": "pflanzen_validate_lists",
+                "description": (
+                    "Prüft alle (oder eine) Listen darauf, ob jede enthaltene Pflanze "
+                    "in der Datenbank existiert. Meldet fehlende und doppelte Einträge."
+                ),
+                "annotations": {"readOnlyHint": True},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "list": {"type": "string", "description": "Optional: nur diese Listen-ID prüfen"},
+                    },
+                },
+            },
+            {
                 "name": "pflanzen_info",
                 "description": "Übersicht: Anzahl Pflanzen, benutzerdefinierte Kategorien, Listen und letzte Änderung.",
                 "annotations": {"readOnlyHint": True},
@@ -1843,6 +1953,7 @@ class MCPHandler:
             "pflanzen_get_values": self.service.tool_get_values,
             "pflanzen_get_missing_values": self.service.tool_get_missing_values,
             "pflanzen_check_values": self.service.tool_check_values,
+            "pflanzen_validate_lists": self.service.tool_validate_lists,
             "pflanzen_info": self.service.tool_info,
         }
 

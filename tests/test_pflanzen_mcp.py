@@ -562,6 +562,54 @@ class PflanzenSharedTest(unittest.TestCase):
         self.assertEqual(auto_list["count"], 1)
         self.assertEqual(auto_list["items"][0]["scientificName"], "Auto Testus")
 
+    def test_validate_lists_detects_missing_plants(self):
+        responses = self.run_rpc([
+            call("pflanzen_list_create", {"name": "Prüfliste"}, 1),
+            call("pflanzen_add_names", {"names": ["Corave"], "list": "prufliste"}, 2),
+        ])
+        self.assertTrue(tool_json(responses[1])["created"])
+        # Künstlich einen nicht existierenden Eintrag in die Liste schreiben
+        state = json.loads(self.state_file.read_text(encoding="utf-8"))
+        state["lists"]["prufliste"]["items"].append({
+            "code": "Xxxxxx", "edvCode": "99999999", "scientificName": "Geisterpflanze",
+            "germanName": "", "addedAt": "2026-01-01T00:00:00+00:00",
+        })
+        self.state_file.write_text(json.dumps(state), encoding="utf-8")
+        responses = self.run_rpc([
+            call("pflanzen_validate_lists", {}, 3),
+        ])
+        res = tool_json(responses[-1])
+        self.assertFalse(res["all_ok"])
+        lst = res["lists"][0]
+        self.assertEqual(lst["count"], 2)
+        self.assertEqual(lst["found"], 1)
+        self.assertEqual(lst["missing_count"], 1)
+        self.assertEqual(lst["missing"][0]["scientificName"], "Geisterpflanze")
+
+    def test_category_missing_semantics_and_base_update(self):
+        responses = self.run_rpc([
+            call("pflanzen_add_category", {
+                "label": "Rote Liste 2017",
+                "missing_label": "?",
+                "missing_note": "Nicht im Dokument vorhanden (nicht gefährdet oder nicht bewertet)",
+            }, 1),
+            call("pflanzen_add_category", {
+                "key": "roteListeAT2022", "label": "Rote Liste AT (Schratt-Ehrendorfer 2022)",
+                "update_existing": True, "missing_label": "?",
+                "missing_note": "Nicht im Dokument vorhanden",
+            }, 2),
+            call("pflanzen_info", {}, 3),
+        ])
+        cat = tool_json(responses[1])["category"]
+        self.assertEqual(cat["missing_label"], "?")
+        self.assertIn("Nicht im Dokument", cat["missing_note"])
+        base = tool_json(responses[2])
+        self.assertEqual(base["category"]["key"], "roteListeAT2022")
+        info = tool_json(responses[3])
+        keys = {c["key"]: c for c in info["custom_categories"]}
+        self.assertEqual(keys["rote_liste_2017"]["missing_label"], "?")
+        self.assertEqual(keys["roteListeAT2022"]["missing_note"], "Nicht im Dokument vorhanden")
+
     def test_berner_and_cites_removed_from_categories(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("pflanzen_mcp_mod", MCP)

@@ -129,3 +129,22 @@ einen Wert haben, und zeig mir fehlende oder abweichende Einträge.
 ```
 Dafür gibt es `pflanzen_check_values` (erwartete Liste abgleichen) und
 `pflanzen_get_missing_values` (Pflanzen ohne Wert auflisten).
+
+**Listen gegen die Datenbank prüfen**
+```
+Prüfe alle Listen, ob jede enthaltene Pflanze noch in der Datenbank existiert.
+```
+Dafür gibt es `pflanzen_validate_lists` (meldet fehlende und doppelte Einträge).
+
+**Fehlende Werte erklären**
+Beim Anlegen einer Kategorie kann festgelegt werden, was angezeigt wird, wenn
+eine Pflanze nicht im Dokument steht:
+```
+Lege die Kategorie "Rote Liste AT 2017" an; wenn eine Art nicht im PDF steht,
+zeige "?" mit dem Hinweis "Nicht im Dokument vorhanden (nicht gefährdet oder
+nicht bewertet)".
+```
+Dafür gibt es `missing_label` und `missing_note` bei `pflanzen_add_category`
+(auch nachträglich mit `update_existing=true` für bestehende Kategorien).
+In der Tabelle sind Werte und Fehlanzeigen mit der Quelle verlinkt
+(bei eigenen Werten direkt zur PDF-Seite, z.B. `...pdf#page=12`).

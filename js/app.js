@@ -34,6 +34,9 @@ const State = {
   lists: [],            // Verfügbare Listen [{id, name, count, updatedAt}]
 };
 
+// Basis-Kategorien (vor dem Einmischen benutzerdefinierter Kategorien)
+const CATEGORIES_BASE_KEYS = new Set(CATEGORIES.map(c => c.key));
+
 // ===== INIT =====
 function init() {
   // Daten laden - versuche zuerst die große Datenbankdatei zu laden
@@ -187,6 +190,9 @@ function applySharedState(state) {
       if (c.group) existing.group = c.group;
       if (c.source) existing.source = c.source;
       if (typeof c.defaultOn === 'boolean') existing.defaultOn = c.defaultOn;
+      if (c.description) existing.description = c.description;
+      if (c.missing_label) existing.missing_label = c.missing_label;
+      if (c.missing_note) existing.missing_note = c.missing_note;
     } else {
       CATEGORIES.push({
         key: c.key,
@@ -194,6 +200,9 @@ function applySharedState(state) {
         group: c.group || 'Benutzerdefiniert',
         source: c.source || 'manuell',
         defaultOn: !!c.defaultOn,
+        description: c.description || '',
+        missing_label: c.missing_label || '?',
+        missing_note: c.missing_note || 'Nicht im Dokument vorhanden',
       });
     }
   });
@@ -601,26 +610,42 @@ function renderTable() {
   // Body
   const bodyRows = plants.map(p => {
     const cells = cats.map(c => {
-      let val = getPlantValue(p, c.key);
-      if (val === null || val === undefined || val === '') val = '—';
+      const rawVal = getPlantValue(p, c.key);
+      const missing = (rawVal === null || rawVal === undefined || rawVal === '');
       const srcId = p._sources?.[c.key] || c.source;
-      const srcName = SOURCES[srcId]?.name || '';
+      const srcObj = SOURCES[srcId] || SOURCES[c.source] || null;
+      const srcName = srcObj?.name || '';
       const meta = getPlantValueMeta(p, c.key);
-      let title = 'Quelle: ' + srcName;
-      let display = escapeHtml(val);
-      if (meta) {
-        const parts = [];
-        const metaSource = meta.source ? (SOURCES[meta.source]?.name || meta.source) : '';
-        if (metaSource) parts.push('Quelle: ' + metaSource);
-        if (meta.page) parts.push('Seite ' + meta.page);
-        if (meta.note) parts.push(meta.note);
-        if (parts.length) title = parts.join(' · ');
-        let href = meta.url || (SOURCES[meta.source]?.url || '');
-        if (!href && typeof meta.source === 'string' && /^https?:\/\//i.test(meta.source)) href = meta.source;
-        if (href && /^(https?:\/\/|\/|data\/)/i.test(href)) {
-          if (meta.page && !/#/.test(href)) href += '#page=' + encodeURIComponent(meta.page);
-          display = `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${display}</a>`;
+      const isCustom = !CATEGORIES_BASE_KEYS.has(c.key);
+      let display;
+      let title;
+      let href = '';
+
+      if (missing) {
+        const missingLabel = c.missing_label || (isCustom ? '?' : '—');
+        const missingNote = c.missing_note || (isCustom ? 'Nicht im Dokument vorhanden' : 'Keine Angabe in der Quelle');
+        display = escapeHtml(missingLabel);
+        title = missingNote + (srcName ? ' · Quelle: ' + srcName : '');
+        href = srcObj?.url || '';
+      } else {
+        display = escapeHtml(rawVal);
+        title = 'Quelle: ' + srcName;
+        if (meta) {
+          const parts = [];
+          const metaSource = meta.source ? (SOURCES[meta.source]?.name || meta.source) : '';
+          if (metaSource) parts.push('Quelle: ' + metaSource);
+          if (meta.page) parts.push('Seite ' + meta.page);
+          if (meta.note) parts.push(meta.note);
+          if (parts.length) title = parts.join(' · ');
+          href = meta.url || (SOURCES[meta.source]?.url || '') || srcObj?.url || '';
+          if (!href && typeof meta.source === 'string' && /^https?:\/\//i.test(meta.source)) href = meta.source;
+          if (href && meta.page && !/#/.test(href)) href += '#page=' + encodeURIComponent(meta.page);
+        } else {
+          href = srcObj?.url || '';
         }
+      }
+      if (href && /^(https?:\/\/|\/|data\/)/i.test(href)) {
+        display = `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${display}</a>`;
       }
       const isSci = c.key === 'scientificName';
       return `<td class="${isSci ? 'scientific' : ''}" title="${escapeHtml(title)}">${display}</td>`;
