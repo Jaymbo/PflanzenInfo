@@ -305,6 +305,16 @@ function updateListSelect() {
   btn.title = active
     ? `Aktive Liste: ${active.name} – klicken zum Öffnen/Wechseln`
     : 'Liste öffnen, prüfen oder verwalten';
+  const saveBtn = document.getElementById('btnSaveList');
+  if (saveBtn) {
+    if (active) {
+      saveBtn.innerHTML = '<svg class="icon"><use href="#i-save"></use></svg>Änderungen speichern';
+      saveBtn.title = `Änderungen in Liste „${active.name}“ speichern`;
+    } else {
+      saveBtn.innerHTML = '<svg class="icon"><use href="#i-save"></use></svg>Als Liste speichern';
+      saveBtn.title = 'Aktuelle Auswahl als neue Liste speichern';
+    }
+  }
 }
 
 function loadProfiles() {
@@ -1458,7 +1468,7 @@ function setupListSaving() {
     if (existing) {
       if (descInput && !descInput.value && existing.description) descInput.value = existing.description;
       if (modeSel && existing.mode) modeSel.value = existing.mode;
-      if (matchHint) matchHint.textContent = `Bestehende Liste „${existing.name}“ wird überschrieben (${existing.count} Pflanzen).`;
+      if (matchHint) matchHint.textContent = `Bestehende Liste „${existing.name}“ wird überschrieben (${existing.count} Pflanze${existing.count !== 1 ? 'n' : ''}).`;
       if (submitBtn) submitBtn.textContent = 'Überschreiben';
     } else {
       if (matchHint) matchHint.textContent = nameInput.value.trim() ? 'Neue Liste wird angelegt.' : '';
@@ -1476,7 +1486,6 @@ function setupListSaving() {
     if (overwrite) overwrite.checked = false;
     if (nameList) {
       nameList.innerHTML = (State.lists || [])
-        .filter(l => l.id !== 'ki')
         .map(l => `<option value="${escapeHtml(l.name)}"></option>`).join('');
     }
     if (matchHint) matchHint.textContent = '';
@@ -1486,7 +1495,17 @@ function setupListSaving() {
         ? `${State.selection.length} ausgewählte Pflanze${State.selection.length !== 1 ? 'n' : ''} werden gespeichert.`
         : 'Aktuell sind keine Pflanzen ausgewählt – du kannst trotzdem eine (leere) Liste anlegen.';
     }
-    nameInput.focus();
+    // Wenn eine Liste geöffnet ist: Änderungen standardmäßig in genau diese Liste speichern
+    const active = (State.lists || []).find(l => l.id === State.activeListId);
+    if (active) {
+      nameInput.value = active.name;
+      if (descInput) descInput.value = active.description || '';
+      if (modeSel) modeSel.value = active.mode || 'manual';
+      updateMatch();
+      nameInput.select();
+    } else {
+      nameInput.focus();
+    }
   };
   nameInput.addEventListener('input', updateMatch);
   nameInput.addEventListener('change', updateMatch);
@@ -1516,6 +1535,7 @@ function setupListSaving() {
       if (bio) item.biotoptyp = bio;
       return item;
     });
+    const existing = findExistingList(name);
     const payload = {
       name,
       description: descInput ? descInput.value.trim() : '',
@@ -1523,6 +1543,7 @@ function setupListSaving() {
       overwrite: overwrite ? overwrite.checked : false,
       items,
     };
+    if (existing) payload.id = existing.id;
     submitBtn.disabled = true;
     status.textContent = 'Wird gespeichert …';
     status.className = 'problem-status';
@@ -1540,6 +1561,8 @@ function setupListSaving() {
           State.activeListId = data.id;
           updateListSelect();
           if (State.renderListOpenModal) State.renderListOpenModal();
+          if (data.mode === 'manual') return loadListById(data.id, true);
+        }).then(() => {
           setTimeout(close, 1200);
         });
       })

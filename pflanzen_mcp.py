@@ -1317,8 +1317,6 @@ class PflanzenService:
         list_id = args.get("id") or slugify_key(name)
         if not isinstance(list_id, str) or not CATEGORY_KEY_RE.match(list_id):
             raise ValueError("Ungültige Listen-ID (erlaubt: Buchstaben, Ziffern, _).")
-        if list_id == DEFAULT_LIST_ID:
-            raise ValueError("Die Standardliste 'ki' kann nicht überschrieben werden.")
         description = args.get("description") or ""
         if not isinstance(description, str):
             raise ValueError("'description' muss ein Text sein.")
@@ -1326,6 +1324,10 @@ class PflanzenService:
         if mode not in ("manual", "all"):
             raise ValueError("'mode' muss 'manual' oder 'all' sein.")
         overwrite = bool(args.get("overwrite", False))
+        if list_id == DEFAULT_LIST_ID and not overwrite:
+            raise ValueError(
+                "Die Standardliste 'ki' kann nur mit overwrite=true überschrieben werden."
+            )
         raw_items = args.get("items") or []
         if not isinstance(raw_items, list):
             raise ValueError("'items' muss eine Liste von Codes/EDV-Codes sein.")
@@ -1367,8 +1369,16 @@ class PflanzenService:
                 extras[key] = extra
 
         def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            nonlocal list_id
             lists = state.setdefault("lists", {})
             existing = lists.get(list_id)
+            if existing is None and overwrite:
+                for lid, cand in lists.items():
+                    if (isinstance(cand, dict)
+                            and str(cand.get("name", "")).strip().lower() == name.strip().lower()):
+                        list_id = lid
+                        existing = cand
+                        break
             if existing is not None and not overwrite:
                 raise ValueError(
                     f"Liste '{name}' existiert bereits. Zum Überschreiben overwrite=true setzen."
