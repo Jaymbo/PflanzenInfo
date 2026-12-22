@@ -27,6 +27,7 @@
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v6M14 11v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 7L4 12l5 5M4 12h10a5 5 0 015 5v1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
 </svg>
 
 <!-- ===== TOP BAR ===== -->
@@ -65,6 +66,9 @@
   <section id="left-panel">
     <div class="panel-header">
       <h2><svg class="icon"><use href="#i-search"></use></svg>Pflanzensuche</h2>
+      <div class="panel-actions">
+        <button id="btnAddPlant" title="Neue Pflanze manuell zur Datenbank hinzufügen"><svg class="icon"><use href="#i-plus"></use></svg>Pflanze</button>
+      </div>
     </div>
     <div class="search-box">
       <input type="text" id="searchInput" placeholder="Code (z.B. Pruavi) oder Name…" autocomplete="off">
@@ -176,15 +180,62 @@
     <label class="field-label" for="saveListMode">Inhalt der Liste</label>
     <select id="saveListMode" class="problem-kind">
       <option value="manual">Nur die ausgewählten Pflanzen (manuell)</option>
-      <option value="all">Alle Pflanzen der Datenbank (automatisch)</option>
+      <option value="all">Alle Pflanzen der Datenbank (automatisch, inkl. später hinzugefügter)</option>
     </select>
-    <label class="check-row"><input type="checkbox" id="saveListAutoAdd"><span>Neu hinzugefügte Pflanzen automatisch aufnehmen</span></label>
     <label class="check-row"><input type="checkbox" id="saveListOverwrite"><span>Bestehende Liste mit gleichem Namen überschreiben</span></label>
     <div class="problem-actions">
       <button id="btnSaveListCancel" type="button">Abbrechen</button>
       <button id="btnSaveListSubmit" type="button" class="primary">Speichern</button>
     </div>
     <div id="saveListStatus" class="problem-status"></div>
+  </div>
+</div>
+
+<!-- Neue Pflanze hinzufügen -->
+<div id="plantModal" class="problem-modal" hidden>
+  <div class="problem-modal-card plant-modal-card" role="dialog" aria-modal="true" aria-labelledby="plantModalTitle">
+    <button id="btnPlantClose" class="problem-close" type="button" aria-label="Schließen"><svg class="icon"><use href="#i-close"></use></svg></button>
+    <h3 id="plantModalTitle">Neue Pflanze hinzufügen</h3>
+    <p class="problem-hint">Die Pflanze wird für alle Nutzer zur gemeinsamen Datenbank hinzugefügt. Fehlende Codes werden automatisch erzeugt.</p>
+    <div class="modal-grid">
+      <div class="full">
+        <label class="field-label" for="plantScientificName">Wissenschaftlicher Name *</label>
+        <input id="plantScientificName" class="modal-input" type="text" maxlength="200" placeholder="z. B. Testus botanicus" autocomplete="off">
+      </div>
+      <div>
+        <label class="field-label" for="plantGermanName">Deutscher Name</label>
+        <input id="plantGermanName" class="modal-input" type="text" maxlength="200" autocomplete="off">
+      </div>
+      <div>
+        <label class="field-label" for="plantFamily">Familie</label>
+        <input id="plantFamily" class="modal-input" type="text" maxlength="200" autocomplete="off">
+      </div>
+      <div>
+        <label class="field-label" for="plantGenus">Gattung</label>
+        <input id="plantGenus" class="modal-input" type="text" maxlength="200" autocomplete="off">
+      </div>
+      <div>
+        <label class="field-label" for="plantAuthor">Autor</label>
+        <input id="plantAuthor" class="modal-input" type="text" maxlength="200" autocomplete="off">
+      </div>
+      <div>
+        <label class="field-label" for="plantCode">Code (6 Buchstaben, optional)</label>
+        <input id="plantCode" class="modal-input" type="text" maxlength="6" autocomplete="off">
+      </div>
+      <div>
+        <label class="field-label" for="plantEdvCode">EDV-Code (optional)</label>
+        <input id="plantEdvCode" class="modal-input" type="text" maxlength="20" autocomplete="off">
+      </div>
+      <div class="full">
+        <label class="field-label" for="plantSynonyms">Synonyme</label>
+        <input id="plantSynonyms" class="modal-input" type="text" maxlength="500" autocomplete="off">
+      </div>
+    </div>
+    <div class="problem-actions">
+      <button id="btnPlantCancel" type="button">Abbrechen</button>
+      <button id="btnPlantSubmit" type="button" class="primary">Hinzufügen</button>
+    </div>
+    <div id="plantStatus" class="problem-status"></div>
   </div>
 </div>
 

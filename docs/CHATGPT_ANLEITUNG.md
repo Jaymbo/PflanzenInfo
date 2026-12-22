@@ -97,15 +97,11 @@ Die Web-App läuft unter derselben Adresse ohne `/mcp`, z.B.
 Lege eine Liste "Alle Arten" an, die automatisch alle Pflanzen der Datenbank
 enthält (auch später hinzugefügte).
 ```
-oder
-```
-Lege eine Liste "Neue Arten 2027" an, die neu hinzugefügte Pflanzen automatisch
-aufnimmt.
-```
 Optionen beim Anlegen: `mode="manual"` (nur eingetragene Pflanzen) oder
-`mode="all"` (alle Pflanzen der Datenbank, dynamisch); `auto_add_new=true`
-nimmt später neu ergänzte Pflanzen automatisch in eine manuelle Liste auf.
-Alte Listen lassen sich wieder löschen (ChatGPT: „Lösche die Liste …“).
+`mode="all"` (alle Pflanzen der Datenbank – automatisch inklusive später neu
+hinzugefügter Pflanzen). Alte Listen lassen sich wieder löschen (ChatGPT:
+„Lösche die Liste …“) oder in der Web-App über das Papierkorb-Symbol neben der
+Listen-Auswahl.
 
 **Werte mit Link zur PDF und Seitenzahl**
 ```
@@ -144,8 +140,13 @@ Lege die Kategorie "Rote Liste AT 2017" an; wenn eine Art nicht im PDF steht,
 zeige "?" mit dem Hinweis "Nicht im Dokument vorhanden (nicht gefährdet oder
 nicht bewertet)".
 ```
-Dafür gibt es `missing_label` und `missing_note` bei `pflanzen_add_category`
-(auch nachträglich mit `update_existing=true` für bestehende Kategorien).
+Dafür gibt es `missing_policy` bei `pflanzen_add_category`:
+- `unknown` → „?“ + „Nicht im Dokument vorhanden – unbekannt“
+- `not_endangered` → „nicht gefährdet“ + Hinweis
+- `custom` → eigene `missing_label`/`missing_note`
+
+Das gilt auch für später neu hinzugefügte Pflanzen (auch nachträglich mit
+`update_existing=true` für bestehende Kategorien).
 In der Tabelle sind Werte und Fehlanzeigen mit der Quelle verlinkt
 (bei eigenen Werten direkt zur PDF-Seite, z.B. `...pdf#page=12`).
 

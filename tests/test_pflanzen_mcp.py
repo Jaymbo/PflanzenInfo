@@ -544,23 +544,20 @@ class PflanzenSharedTest(unittest.TestCase):
         self.assertEqual(after["count"], 1)
         self.assertEqual(after["values"][0]["value"], "EN")
 
-    def test_list_modes_all_and_auto_add_new(self):
+    def test_list_mode_all_includes_new_plants(self):
         responses = self.run_rpc([
             call("pflanzen_list_create", {"name": "Alle Arten", "mode": "all"}, 1),
             call("pflanzen_get_list", {"list": "alle_arten"}, 2),
-            call("pflanzen_list_create", {"name": "Auto Liste", "auto_add_new": True}, 3),
-            call("pflanzen_add_plants", {"plants": [{"scientificName": "Auto Testus", "germanName": "Auto"}]}, 4),
-            call("pflanzen_get_list", {"list": "auto_liste"}, 5),
+            call("pflanzen_add_plants", {"plants": [{"scientificName": "Auto Testus", "germanName": "Auto"}]}, 3),
+            call("pflanzen_get_list", {"list": "alle_arten"}, 4),
         ])
         created = tool_json(responses[1])
         self.assertEqual(created["mode"], "all")
-        all_list = tool_json(responses[2])
-        self.assertGreater(all_list["count"], 10000)
-        added = tool_json(responses[4])
-        self.assertIn("auto_liste", added["auto_added_to_lists"])
-        auto_list = tool_json(responses[5])
-        self.assertEqual(auto_list["count"], 1)
-        self.assertEqual(auto_list["items"][0]["scientificName"], "Auto Testus")
+        before = tool_json(responses[2])
+        self.assertGreater(before["count"], 10000)
+        after = tool_json(responses[4])
+        self.assertEqual(after["count"], before["count"] + 1)
+        self.assertTrue(any(it["scientificName"] == "Auto Testus" for it in after["items"]))
 
     def test_validate_lists_detects_missing_plants(self):
         responses = self.run_rpc([
@@ -598,17 +595,22 @@ class PflanzenSharedTest(unittest.TestCase):
                 "update_existing": True, "missing_label": "?",
                 "missing_note": "Nicht im Dokument vorhanden",
             }, 2),
-            call("pflanzen_info", {}, 3),
+            call("pflanzen_add_category", {
+                "label": "Rote Liste neu", "missing_policy": "not_endangered",
+            }, 3),
+            call("pflanzen_info", {}, 4),
         ])
         cat = tool_json(responses[1])["category"]
         self.assertEqual(cat["missing_label"], "?")
         self.assertIn("Nicht im Dokument", cat["missing_note"])
         base = tool_json(responses[2])
         self.assertEqual(base["category"]["key"], "roteListeAT2022")
-        info = tool_json(responses[3])
+        info = tool_json(responses[4])
         keys = {c["key"]: c for c in info["custom_categories"]}
         self.assertEqual(keys["rote_liste_2017"]["missing_label"], "?")
         self.assertEqual(keys["roteListeAT2022"]["missing_note"], "Nicht im Dokument vorhanden")
+        self.assertEqual(keys["rote_liste_neu"]["missing_label"], "nicht gefährdet")
+        self.assertEqual(keys["rote_liste_neu"]["missing_policy"], "not_endangered")
 
     def test_mcp_report_problem_and_feature(self):
         responses = self.run_rpc([
@@ -743,6 +745,18 @@ class PflanzenStaticHttpTest(unittest.TestCase):
         })
         self.assertEqual(status, 200)
         self.assertTrue(payload["deleted"])
+
+    def test_add_plant_api(self):
+        status, payload = http_post(self.base + "/api/plants", {
+            "plants": [{"scientificName": "Frontendus testus", "germanName": "Frontend-Testpflanze"}],
+        })
+        self.assertEqual(status, 201)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["added"][0]["scientificName"], "Frontendus testus")
+        # Leere Pflanze -> 400
+        status, payload = http_post(self.base + "/api/plants", {"plants": [{}]})
+        self.assertEqual(status, 400)
+        self.assertFalse(payload["ok"])
 
     def test_problem_report_and_resolve(self):
         # Web-Formular meldet ein Problem

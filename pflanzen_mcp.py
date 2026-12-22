@@ -106,7 +106,7 @@ SERVER_INSTRUCTIONS = (
     "(z.B. 'Rote Liste AT 2017' aus einem PDF) anzulegen und Werte fuer Pflanzen "
     "zu setzen (mit url/page fuer Quellenlink); pflanzen_get_values/"
     "pflanzen_get_missing_values/pflanzen_check_values/pflanzen_info zum Pruefen. "
-    "Listen haben mode='manual' oder 'all' und auto_add_new. Wenn der Nutzer "
+    "Listen haben mode='manual' (nur eingetragene Pflanzen) oder 'all' (alle Pflanzen inkl. spaeter hinzugefuegter). Kategorien haben missing_policy ('unknown'/'not_endangered'/'custom'), das festlegt, was bei Pflanzen ohne Wert (auch neu hinzugefuegten) angezeigt wird. Wenn der Nutzer "
     "einen Fehler findet oder sich etwas wuenscht, das mit den vorhandenen "
     "Werkzeugen nicht umsetzbar ist (fehlende Funktion, Datenquelle, Darstellung, "
     "Export), melde es mit pflanzen_report_problem (kind='problem' bzw. "
@@ -777,7 +777,6 @@ class PflanzenService:
             lst.setdefault("id", list_id)
             lst.setdefault("name", name or list_id)
             lst.setdefault("mode", "manual")
-            lst.setdefault("auto_add_new", False)
             return lst
         if list_id == DEFAULT_LIST_ID or create:
             ts = now_iso()
@@ -786,7 +785,6 @@ class PflanzenService:
                 "name": name or ("Standardliste" if list_id == DEFAULT_LIST_ID else list_id),
                 "description": "",
                 "mode": "manual",
-                "auto_add_new": False,
                 "createdAt": ts,
                 "updatedAt": ts,
                 "items": [],
@@ -812,7 +810,6 @@ class PflanzenService:
             "name": lst.get("name"),
             "description": lst.get("description", ""),
             "mode": mode,
-            "auto_add_new": bool(lst.get("auto_add_new", False)),
             "count": count,
             "updatedAt": lst.get("updatedAt"),
         }
@@ -824,7 +821,7 @@ class PflanzenService:
             legacy = self.list_mirror.load() if self.list_file.is_file() else {"items": [], "updatedAt": None}
             result.append({
                 "id": DEFAULT_LIST_ID, "name": "Standardliste", "description": "",
-                "mode": "manual", "auto_add_new": False,
+                "mode": "manual",
                 "count": len(legacy["items"]), "updatedAt": legacy.get("updatedAt"),
             })
         for list_id in sorted(lists, key=lambda x: (x != DEFAULT_LIST_ID, x)):
@@ -904,7 +901,6 @@ class PflanzenService:
                 "name": lst.get("name", list_id),
                 "description": lst.get("description", ""),
                 "mode": "all",
-                "auto_add_new": bool(lst.get("auto_add_new", False)),
                 "count": len(items),
                 "updatedAt": lst.get("updatedAt"),
                 "items": items,
@@ -914,7 +910,6 @@ class PflanzenService:
             "name": lst.get("name", list_id),
             "description": lst.get("description", ""),
             "mode": lst.get("mode", "manual"),
-            "auto_add_new": bool(lst.get("auto_add_new", False)),
             "count": len(lst.get("items") or []),
             "updatedAt": lst.get("updatedAt"),
             "items": lst.get("items") or [],
@@ -1090,8 +1085,7 @@ class PflanzenService:
             raise ValueError("'description' muss ein Text sein.")
         mode = args.get("mode") or "manual"
         if mode not in ("manual", "all"):
-            raise ValueError("'mode' muss 'manual' (nur eingetragene Pflanzen) oder 'all' (alle Pflanzen der Datenbank) sein.")
-        auto_add_new = bool(args.get("auto_add_new", False))
+            raise ValueError("'mode' muss 'manual' (nur eingetragene Pflanzen) oder 'all' (alle Pflanzen der Datenbank, inkl. später hinzugefügter) sein.")
 
         def apply(state: Dict[str, Any]) -> Dict[str, Any]:
             lists = state.setdefault("lists", {})
@@ -1100,7 +1094,7 @@ class PflanzenService:
             ts = now_iso()
             lst = {
                 "id": list_id, "name": name, "description": description[:500],
-                "mode": mode, "auto_add_new": auto_add_new,
+                "mode": mode,
                 "createdAt": ts, "updatedAt": ts, "items": [],
             }
             lists[list_id] = lst
@@ -1124,7 +1118,6 @@ class PflanzenService:
         mode = args.get("mode") or "manual"
         if mode not in ("manual", "all"):
             raise ValueError("'mode' muss 'manual' oder 'all' sein.")
-        auto_add_new = bool(args.get("auto_add_new", False))
         overwrite = bool(args.get("overwrite", False))
         raw_items = args.get("items") or []
         if not isinstance(raw_items, list):
@@ -1172,13 +1165,12 @@ class PflanzenService:
                 lst["name"] = name
                 lst["description"] = description[:500]
                 lst["mode"] = mode
-                lst["auto_add_new"] = auto_add_new
                 lst["updatedAt"] = ts
                 status = "updated"
             else:
                 lst = {
                     "id": list_id, "name": name, "description": description[:500],
-                    "mode": mode, "auto_add_new": auto_add_new,
+                    "mode": mode,
                     "createdAt": ts, "updatedAt": ts, "items": [],
                 }
                 lists[list_id] = lst
@@ -1293,37 +1285,11 @@ class PflanzenService:
                     by_key[key] = len(overlay)
                     overlay.append(plant)
                     added.append(plant)
-            # Neue Pflanzen automatisch in Listen mit auto_add_new aufnehmen
-            auto_added_to: List[str] = []
-            if added:
-                for list_id, lst in (state.get("lists") or {}).items():
-                    if not isinstance(lst, dict) or not lst.get("auto_add_new"):
-                        continue
-                    if lst.get("mode", "manual") != "manual":
-                        continue
-                    items = lst.setdefault("items", [])
-                    existing_keys = {self._item_key(it) for it in items if isinstance(it, dict)}
-                    changed = False
-                    for plant in added:
-                        item = self._list_item(plant)
-                        key = self._item_key(item)
-                        if key in existing_keys:
-                            continue
-                        if len(items) >= MAX_LIST_ENTRIES:
-                            break
-                        items.append(item)
-                        existing_keys.add(key)
-                        changed = True
-                    if changed:
-                        lst["updatedAt"] = now_iso()
-                        self._mirror_default(lst)
-                        auto_added_to.append(list_id)
             return {
                 "added": [{"code": p.get("code"), "edvCode": p.get("edvCode"),
                            "scientificName": p.get("scientificName")} for p in added],
                 "updated": [{"code": p.get("code"), "edvCode": p.get("edvCode"),
                              "scientificName": p.get("scientificName")} for p in updated],
-                "auto_added_to_lists": auto_added_to,
                 "count": len(overlay),
             }
         return self.store.update(apply)
@@ -1361,6 +1327,19 @@ class PflanzenService:
         missing_note = args.get("missing_note")
         if missing_note is not None and not isinstance(missing_note, str):
             raise ValueError("'missing_note' muss ein Text sein.")
+        missing_policy = args.get("missing_policy") or "unknown"
+        if missing_policy not in ("unknown", "not_endangered", "custom"):
+            raise ValueError("'missing_policy' muss 'unknown', 'not_endangered' oder 'custom' sein.")
+        if missing_policy == "not_endangered":
+            if missing_label is None:
+                missing_label = "nicht gefährdet"
+            if missing_note is None:
+                missing_note = "Nicht im Dokument vorhanden – als nicht gefährdet gewertet"
+        elif missing_policy == "unknown":
+            if missing_label is None:
+                missing_label = "?"
+            if missing_note is None:
+                missing_note = "Nicht im Dokument vorhanden – unbekannt"
 
         def apply(state: Dict[str, Any]) -> Dict[str, Any]:
             categories = state.setdefault("categories", [])
@@ -1368,6 +1347,7 @@ class PflanzenService:
             cat = {
                 "key": key, "label": label, "group": group, "source": source,
                 "defaultOn": default_on, "description": description[:1000],
+                "missing_policy": missing_policy,
             }
             if missing_label is not None:
                 cat["missing_label"] = missing_label.strip()[:50]
@@ -1376,7 +1356,7 @@ class PflanzenService:
             if missing_note is not None:
                 cat["missing_note"] = missing_note.strip()[:500]
             elif existing is None:
-                cat["missing_note"] = "Nicht im Dokument vorhanden"
+                cat["missing_note"] = "Nicht im Dokument vorhanden – unbekannt"
             if existing is not None:
                 existing.update(cat)
                 status = "updated"
@@ -1778,7 +1758,7 @@ class PflanzenService:
             "custom_categories": [
                 {"key": c.get("key"), "label": c.get("label"), "group": c.get("group"),
                  "source": c.get("source"), "missing_label": c.get("missing_label"),
-                 "missing_note": c.get("missing_note")}
+                 "missing_note": c.get("missing_note"), "missing_policy": c.get("missing_policy")}
                 for c in state.get("categories", []) if isinstance(c, dict)
             ],
             "value_categories": {
@@ -1941,11 +1921,7 @@ def list_tools() -> Dict[str, Any]:
                         "description": {"type": "string", "description": "Optionale Beschreibung"},
                         "mode": {
                             "type": "string", "enum": ["manual", "all"], "default": "manual",
-                            "description": "manual = nur explizit eingetragene Pflanzen; all = alle Pflanzen der Datenbank (auch später hinzugefügte)",
-                        },
-                        "auto_add_new": {
-                            "type": "boolean", "default": False,
-                            "description": "Nur bei mode=manual: neu zur Datenbank hinzugefügte Pflanzen automatisch in diese Liste aufnehmen",
+                            "description": "manual = nur explizit eingetragene Pflanzen; all = alle Pflanzen der Datenbank (automatisch inkl. später hinzugefügter)",
                         },
                     },
                     "required": ["name"],
@@ -2025,8 +2001,12 @@ def list_tools() -> Dict[str, Any]:
                         "source": {"type": "string", "description": "Quellen-ID (z.B. 'roteListeAT2017')"},
                         "description": {"type": "string", "description": "Beschreibung der Kategorie"},
                         "defaultOn": {"type": "boolean", "description": "Spalte standardmäßig aktiviert"},
-                        "missing_label": {"type": "string", "description": "Anzeige, wenn kein Wert vorhanden ist (Standard bei neuen Kategorien: '?')"},
-                        "missing_note": {"type": "string", "description": "Erklärung, warum kein Wert vorhanden ist (Standard: 'Nicht im Dokument vorhanden')"},
+                        "missing_policy": {
+                            "type": "string", "enum": ["unknown", "not_endangered", "custom"], "default": "unknown",
+                            "description": "Was gilt für Pflanzen, die nicht im Dokument stehen (auch später neu hinzugefügte)? unknown = '?' + unbekannt; not_endangered = 'nicht gefährdet' + Hinweis; custom = eigene missing_label/missing_note",
+                        },
+                        "missing_label": {"type": "string", "description": "Anzeige, wenn kein Wert vorhanden ist (Standard bei unknown: '?', bei not_endangered: 'nicht gefährdet')"},
+                        "missing_note": {"type": "string", "description": "Erklärung, warum kein Wert vorhanden ist"},
                         "update_existing": {"type": "boolean", "description": "Metadaten einer bestehenden Basis-Kategorie ändern (z.B. missing_note)"},
                         "source_info": {
                             "type": "object",
@@ -2795,6 +2775,21 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
             return None
         return payload
 
+    def _handle_add_plants(self) -> None:
+        payload = self._read_json_body()
+        if payload is None:
+            return
+        try:
+            result = self.mcp_server.mcp_handler.service.tool_add_plants(payload)
+        except ValueError as err:
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(err)})
+            return
+        except Exception as err:
+            print(f"pflanzen_mcp: Pflanze hinzufügen fehlgeschlagen: {err}", file=sys.stderr, flush=True)
+            self._send_payload(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Interner Fehler."})
+            return
+        self._send_payload(HTTPStatus.CREATED, {"ok": True, **result})
+
     def _handle_save_list(self) -> None:
         payload = self._read_json_body()
         if payload is None:
@@ -2872,6 +2867,9 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 (http.server-Namensschema)
         if self._request_path() == "/api/problems":
             self._handle_report_problem()
+            return
+        if self._request_path() == "/api/plants":
+            self._handle_add_plants()
             return
         if self._request_path() == "/api/lists":
             self._handle_save_list()

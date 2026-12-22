@@ -450,7 +450,13 @@ function renderSearchResults(query) {
   }
   const results = searchPlants(query);
   if (results.length === 0) {
-    container.innerHTML = '<div class="empty-hint">Keine Pflanzen gefunden.</div>';
+    const safeQuery = escapeHtml(query.trim());
+    container.innerHTML = `<div class="empty-hint">Keine Pflanzen gefunden.<br>
+      <button type="button" class="btn-add-plant" id="btnAddPlantFromSearch">
+        <svg class="icon"><use href="#i-plus"></use></svg>Pflanze „${safeQuery}“ hinzufügen
+      </button></div>`;
+    const addBtn = document.getElementById('btnAddPlantFromSearch');
+    if (addBtn) addBtn.addEventListener('click', () => openPlantModal(query.trim()));
     return;
   }
   container.innerHTML = results.map(p => {
@@ -1186,6 +1192,9 @@ function setupEventListeners() {
   // Liste speichern / löschen
   setupListSaving();
 
+  // Neue Pflanze hinzufügen
+  setupPlantAdding();
+
   // Tastaturkürzel
   document.addEventListener('keydown', (e) => {
     // Strg+C im Tabellenbereich: Tabelle kopieren (wenn nichts selektiert)
@@ -1203,7 +1212,6 @@ function setupListSaving() {
   const nameInput = document.getElementById('saveListName');
   const descInput = document.getElementById('saveListDescription');
   const modeSel = document.getElementById('saveListMode');
-  const autoAdd = document.getElementById('saveListAutoAdd');
   const overwrite = document.getElementById('saveListOverwrite');
   const status = document.getElementById('saveListStatus');
   const countHint = document.getElementById('saveListCountHint');
@@ -1219,7 +1227,6 @@ function setupListSaving() {
     nameInput.value = '';
     if (descInput) descInput.value = '';
     if (modeSel) modeSel.value = 'manual';
-    if (autoAdd) autoAdd.checked = false;
     if (overwrite) overwrite.checked = false;
     if (countHint) {
       countHint.textContent = State.selection.length > 0
@@ -1253,7 +1260,6 @@ function setupListSaving() {
       name,
       description: descInput ? descInput.value.trim() : '',
       mode: modeSel ? modeSel.value : 'manual',
-      auto_add_new: autoAdd ? autoAdd.checked : false,
       overwrite: overwrite ? overwrite.checked : false,
       items,
     };
@@ -1314,6 +1320,93 @@ function setupListSaving() {
         .catch(err => alert('Löschen fehlgeschlagen: ' + err.message));
     });
   }
+}
+
+// ===== NEUE PFLANZE HINZUFÜGEN =====
+function openPlantModal(prefillName) {
+  const modal = document.getElementById('plantModal');
+  if (!modal) return;
+  const fields = ['plantScientificName','plantGermanName','plantFamily','plantGenus','plantAuthor','plantCode','plantEdvCode','plantSynonyms'];
+  fields.forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  const nameEl = document.getElementById('plantScientificName');
+  if (nameEl && prefillName) nameEl.value = prefillName;
+  const status = document.getElementById('plantStatus');
+  if (status) { status.textContent = ''; status.className = 'problem-status'; }
+  modal.hidden = false;
+  if (nameEl) { nameEl.focus(); nameEl.select(); }
+}
+
+function setupPlantAdding() {
+  const modal = document.getElementById('plantModal');
+  if (!modal) return;
+  const btnOpen = document.getElementById('btnAddPlant');
+  const closeBtn = document.getElementById('btnPlantClose');
+  const cancelBtn = document.getElementById('btnPlantCancel');
+  const submitBtn = document.getElementById('btnPlantSubmit');
+  const status = document.getElementById('plantStatus');
+  const close = () => { modal.hidden = true; };
+
+  if (btnOpen) btnOpen.addEventListener('click', () => openPlantModal(''));
+  if (closeBtn) closeBtn.addEventListener('click', close);
+  if (cancelBtn) cancelBtn.addEventListener('click', close);
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !modal.hidden) close();
+  });
+
+  if (!submitBtn) return;
+  submitBtn.addEventListener('click', () => {
+    const get = id => (document.getElementById(id)?.value || '').trim();
+    const plant = {
+      scientificName: get('plantScientificName'),
+      germanName: get('plantGermanName'),
+      family: get('plantFamily'),
+      genus: get('plantGenus'),
+      author: get('plantAuthor'),
+      code: get('plantCode'),
+      edvCode: get('plantEdvCode'),
+      synonyms: get('plantSynonyms'),
+    };
+    Object.keys(plant).forEach(k => { if (!plant[k]) delete plant[k]; });
+    if (!plant.scientificName) {
+      status.textContent = 'Bitte gib mindestens den wissenschaftlichen Namen ein.';
+      status.className = 'problem-status err';
+      return;
+    }
+    submitBtn.disabled = true;
+    status.textContent = 'Wird hinzugefügt …';
+    status.className = 'problem-status';
+    fetch('/api/plants', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plants: [plant] }),
+    })
+      .then(r => r.json().catch(() => ({})).then(data => ({ ok: r.ok, data })))
+      .then(({ ok, data }) => {
+        if (!ok || !data.ok) throw new Error(data.error || 'Hinzufügen fehlgeschlagen');
+        const added = (data.added && data.added[0]) || (data.updated && data.updated[0]) || {};
+        status.textContent = `Pflanze „${added.scientificName || plant.scientificName}“ wurde hinzugefügt (Code: ${added.code || '—'}).`;
+        status.className = 'problem-status ok';
+        return loadSharedState().then(() => {
+          updatePlantCount();
+          const found = State.plants.find(p => String(p.edvCode) === String(added.edvCode));
+          if (found) {
+            addToSelection(found.code);
+            const input = document.getElementById('searchInput');
+            if (input) input.value = found.scientificName;
+            renderSearchResults(found.scientificName);
+          } else {
+            renderSearchResults(document.getElementById('searchInput')?.value || '');
+          }
+          setTimeout(close, 1200);
+        });
+      })
+      .catch(err => {
+        status.textContent = 'Fehler: ' + err.message;
+        status.className = 'problem-status err';
+      })
+      .finally(() => { submitBtn.disabled = false; });
+  });
 }
 
 // ===== PROBLEMMELDUNG =====
