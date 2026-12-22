@@ -500,6 +500,77 @@ class PflanzenSharedTest(unittest.TestCase):
         self.assertTrue(tool_json(responses[6])["deleted"])
 
 
+    def test_values_metadata_check_and_replace(self):
+        responses = self.run_rpc([
+            call("pflanzen_add_category", {"label": "Rote Liste Test", "source": "rlTest"}, 1),
+            call("pflanzen_set_values", {
+                "category": "rote_liste_test",
+                "values": [
+                    {"identifier": "Corave", "value": "LC", "url": "https://example.org/rl.pdf", "page": 12, "source": "rlTest"},
+                    {"identifier": "Pruavi", "value": "VU", "url": "https://example.org/rl.pdf", "page": 34},
+                ],
+            }, 2),
+            call("pflanzen_get_values", {"category": "rote_liste_test"}, 3),
+            call("pflanzen_get", {"identifier": "Corave"}, 4),
+            call("pflanzen_check_values", {
+                "category": "rote_liste_test",
+                "expected": ["Corave", {"identifier": "Pruavi", "value": "LC"}, "Fagsyl", "Xyzzyplugh"],
+            }, 5),
+            call("pflanzen_get_missing_values", {"category": "rote_liste_test", "limit": 5}, 6),
+            call("pflanzen_set_values", {
+                "category": "rote_liste_test", "values": {"Corave": "EN"}, "replace_all": True,
+            }, 7),
+            call("pflanzen_get_values", {"category": "rote_liste_test"}, 8),
+        ])
+        got = tool_json(responses[3])
+        first = next(v for v in got["values"] if v["code"] == "Corave")
+        self.assertEqual(first["value"]["value"], "LC")
+        self.assertEqual(first["value"]["page"], 12)
+        self.assertEqual(first["value"]["url"], "https://example.org/rl.pdf")
+        detail = tool_json(responses[4])
+        self.assertEqual(detail["rote_liste_test"]["value"], "LC")
+        check = tool_json(responses[5])
+        self.assertIn("Fagsyl", check["missing"])
+        self.assertIn("Xyzzyplugh", check["unknown"])
+        self.assertEqual(check["mismatch"][0]["identifier"], "Pruavi")
+        self.assertEqual(check["mismatch"][0]["expected"], "LC")
+        missing = tool_json(responses[6])
+        self.assertGreater(missing["missing_count"], 10000)
+        self.assertEqual(len(missing["missing"]), 5)
+        replaced = tool_json(responses[7])
+        self.assertTrue(replaced["replace_all"])
+        self.assertEqual(replaced["total_values"], 1)
+        after = tool_json(responses[8])
+        self.assertEqual(after["count"], 1)
+        self.assertEqual(after["values"][0]["value"], "EN")
+
+    def test_list_modes_all_and_auto_add_new(self):
+        responses = self.run_rpc([
+            call("pflanzen_list_create", {"name": "Alle Arten", "mode": "all"}, 1),
+            call("pflanzen_get_list", {"list": "alle_arten"}, 2),
+            call("pflanzen_list_create", {"name": "Auto Liste", "auto_add_new": True}, 3),
+            call("pflanzen_add_plants", {"plants": [{"scientificName": "Auto Testus", "germanName": "Auto"}]}, 4),
+            call("pflanzen_get_list", {"list": "auto_liste"}, 5),
+        ])
+        created = tool_json(responses[1])
+        self.assertEqual(created["mode"], "all")
+        all_list = tool_json(responses[2])
+        self.assertGreater(all_list["count"], 10000)
+        added = tool_json(responses[4])
+        self.assertIn("auto_liste", added["auto_added_to_lists"])
+        auto_list = tool_json(responses[5])
+        self.assertEqual(auto_list["count"], 1)
+        self.assertEqual(auto_list["items"][0]["scientificName"], "Auto Testus")
+
+    def test_berner_and_cites_removed_from_categories(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("pflanzen_mcp_mod", MCP)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertNotIn("bernerKonvention", mod.base_category_keys())
+        self.assertNotIn("citesAnhang", mod.base_category_keys())
+
+
 @unittest.skipUnless(DATA.is_file(), "flora_austriaca_full.json fehlt")
 class PflanzenStaticHttpTest(unittest.TestCase):
     """Statische Web-App + gemeinsame JSON-Dateien über den HTTP-Server."""

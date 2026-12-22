@@ -80,6 +80,7 @@
    Doppelklick auf:  update.vbs
 
    → Lädt die neueste Version automatisch.
+   → Bei Netzlaufwerken (z.B. H:) wird die Git-Ausnahme automatisch gesetzt.
    → Danach PflanzenInfo neu starten (start.vbs).
 
    Voraussetzung: Git ist installiert (einmalig).

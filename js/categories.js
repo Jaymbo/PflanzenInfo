@@ -20,8 +20,6 @@ const CATEGORIES = [
   { key: "schutzStatusBL",label: "Schutzstatus nach Bundesland (Flora-Austriaca)", group: "Schutz & Gefährdung", source: "floraAustriaca", defaultOn: true },
   { key: "ffhAnhangLegal",label: "FFH-Richtlinie (Anhang)", group: "Schutz & Gefährdung", source: "ffhRichtlinie", defaultOn: true },
   { key: "ffhPrioritaet", label: "FFH-Prioritäre Art", group: "Schutz & Gefährdung", source: "ffhRichtlinie", defaultOn: false },
-  { key: "bernerKonvention", label: "Berner Konvention", group: "Schutz & Gefährdung", source: "bernerKonvention", defaultOn: true },
-  { key: "citesAnhang",  label: "CITES (Washingtoner Abkommen)", group: "Schutz & Gefährdung", source: "cites", defaultOn: true },
   { key: "roteListeAT2022", label: "Rote Liste AT (Schratt-Ehrendorfer 2022, IUCN)", group: "Schutz & Gefährdung", source: "schrattEhrendorfer2022", defaultOn: true },
   { key: "roteListeAT",   label: "Rote Liste Österreich (Niklfeld 1999)", group: "Schutz & Gefährdung", source: "niklfeld1999", defaultOn: true },
   { key: "roteListeKt",   label: "Rote Liste Kärnten",   group: "Schutz & Gefährdung", source: "niklfeld1999", defaultOn: false },

@@ -101,7 +101,9 @@ SERVER_INSTRUCTIONS = (
     "Listen; pflanzen_add_plants fuer neue Pflanzen in der Datenbank; "
     "pflanzen_add_category + pflanzen_set_values, um neue Kategorien/Spalten "
     "(z.B. 'Rote Liste AT 2017' aus einem PDF) anzulegen und Werte fuer Pflanzen "
-    "zu setzen; pflanzen_get_values/pflanzen_info zum Pruefen. Workflow: Namen "
+    "zu setzen (mit url/page fuer Quellenlink); pflanzen_get_values/"
+    "pflanzen_get_missing_values/pflanzen_check_values/pflanzen_info zum Pruefen. "
+    "Listen haben mode='manual' oder 'all' und auto_add_new. Workflow: Namen "
     "mit pflanzen_add_names uebergeben (clear_existing=true ersetzt die Liste); "
     "bei 'ambiguous' nachfragen und mit pflanzen_add_codes eindeutig eintragen; "
     "bei 'not_found' mit pflanzen_search suchen oder den Namen erfragen. Nicht "
@@ -122,7 +124,7 @@ DETAIL_FIELDS = [
     "code", "scientificName", "author", "family", "genus", "germanName",
     "synonyms", "edvCode", "roteListeAT2022", "roteListeAT", "roteListeCH",
     "schutzstatusCH", "ffhAnhang", "ffhAnhangLegal", "ffhPrioritaet",
-    "bernerKonvention", "citesAnhang", "ell_L", "ell_T", "ell_K", "ell_F",
+    "ell_L", "ell_T", "ell_K", "ell_F",
     "ell_R", "ell_N", "ell_S", "landolt_num_F", "landolt_num_L",
     "landolt_num_R", "landolt_num_T", "landolt_num_N", "landolt_num_K",
     "landolt_num_S", "lebensform", "lebensraum", "bluetezeit", "status",
@@ -684,6 +686,8 @@ class PflanzenService:
                 lst["items"] = []
             lst.setdefault("id", list_id)
             lst.setdefault("name", name or list_id)
+            lst.setdefault("mode", "manual")
+            lst.setdefault("auto_add_new", False)
             return lst
         if list_id == DEFAULT_LIST_ID or create:
             ts = now_iso()
@@ -691,6 +695,8 @@ class PflanzenService:
                 "id": list_id,
                 "name": name or ("KI-Liste" if list_id == DEFAULT_LIST_ID else list_id),
                 "description": "",
+                "mode": "manual",
+                "auto_add_new": False,
                 "createdAt": ts,
                 "updatedAt": ts,
                 "items": [],
@@ -703,11 +709,21 @@ class PflanzenService:
         )
 
     def _list_summary(self, lst: Dict[str, Any]) -> Dict[str, Any]:
+        mode = lst.get("mode", "manual")
+        if mode == "all":
+            try:
+                count = len(self.db.plants)
+            except Exception:
+                count = len(lst.get("items") or [])
+        else:
+            count = len(lst.get("items") or [])
         return {
             "id": lst.get("id"),
             "name": lst.get("name"),
             "description": lst.get("description", ""),
-            "count": len(lst.get("items") or []),
+            "mode": mode,
+            "auto_add_new": bool(lst.get("auto_add_new", False)),
+            "count": count,
             "updatedAt": lst.get("updatedAt"),
         }
 
@@ -718,6 +734,7 @@ class PflanzenService:
             legacy = self.list_mirror.load() if self.list_file.is_file() else {"items": [], "updatedAt": None}
             result.append({
                 "id": DEFAULT_LIST_ID, "name": "KI-Liste", "description": "",
+                "mode": "manual", "auto_add_new": False,
                 "count": len(legacy["items"]), "updatedAt": legacy.get("updatedAt"),
             })
         for list_id in sorted(lists, key=lambda x: (x != DEFAULT_LIST_ID, x)):
@@ -779,10 +796,33 @@ class PflanzenService:
                     "updatedAt": legacy.get("updatedAt"), "items": legacy["items"],
                 }
             raise ValueError(f"Liste '{list_id}' nicht gefunden.")
+        if lst.get("mode", "manual") == "all":
+            items = [
+                {
+                    "code": p.get("code", ""),
+                    "scientificName": p.get("scientificName", ""),
+                    "edvCode": str(p.get("edvCode", "") or ""),
+                    "germanName": p.get("germanName", ""),
+                    "addedAt": None,
+                }
+                for p in self.db.plants
+            ]
+            return {
+                "list": list_id,
+                "name": lst.get("name", list_id),
+                "description": lst.get("description", ""),
+                "mode": "all",
+                "auto_add_new": bool(lst.get("auto_add_new", False)),
+                "count": len(items),
+                "updatedAt": lst.get("updatedAt"),
+                "items": items,
+            }
         return {
             "list": list_id,
             "name": lst.get("name", list_id),
             "description": lst.get("description", ""),
+            "mode": lst.get("mode", "manual"),
+            "auto_add_new": bool(lst.get("auto_add_new", False)),
             "count": len(lst.get("items") or []),
             "updatedAt": lst.get("updatedAt"),
             "items": lst.get("items") or [],
@@ -956,6 +996,10 @@ class PflanzenService:
         description = args.get("description") or ""
         if not isinstance(description, str):
             raise ValueError("'description' muss ein Text sein.")
+        mode = args.get("mode") or "manual"
+        if mode not in ("manual", "all"):
+            raise ValueError("'mode' muss 'manual' (nur eingetragene Pflanzen) oder 'all' (alle Pflanzen der Datenbank) sein.")
+        auto_add_new = bool(args.get("auto_add_new", False))
 
         def apply(state: Dict[str, Any]) -> Dict[str, Any]:
             lists = state.setdefault("lists", {})
@@ -964,6 +1008,7 @@ class PflanzenService:
             ts = now_iso()
             lst = {
                 "id": list_id, "name": name, "description": description[:500],
+                "mode": mode, "auto_add_new": auto_add_new,
                 "createdAt": ts, "updatedAt": ts, "items": [],
             }
             lists[list_id] = lst
@@ -1070,11 +1115,37 @@ class PflanzenService:
                     by_key[key] = len(overlay)
                     overlay.append(plant)
                     added.append(plant)
+            # Neue Pflanzen automatisch in Listen mit auto_add_new aufnehmen
+            auto_added_to: List[str] = []
+            if added:
+                for list_id, lst in (state.get("lists") or {}).items():
+                    if not isinstance(lst, dict) or not lst.get("auto_add_new"):
+                        continue
+                    if lst.get("mode", "manual") != "manual":
+                        continue
+                    items = lst.setdefault("items", [])
+                    existing_keys = {self._item_key(it) for it in items if isinstance(it, dict)}
+                    changed = False
+                    for plant in added:
+                        item = self._list_item(plant)
+                        key = self._item_key(item)
+                        if key in existing_keys:
+                            continue
+                        if len(items) >= MAX_LIST_ENTRIES:
+                            break
+                        items.append(item)
+                        existing_keys.add(key)
+                        changed = True
+                    if changed:
+                        lst["updatedAt"] = now_iso()
+                        self._mirror_default(lst)
+                        auto_added_to.append(list_id)
             return {
                 "added": [{"code": p.get("code"), "edvCode": p.get("edvCode"),
                            "scientificName": p.get("scientificName")} for p in added],
                 "updated": [{"code": p.get("code"), "edvCode": p.get("edvCode"),
                              "scientificName": p.get("scientificName")} for p in updated],
+                "auto_added_to_lists": auto_added_to,
                 "count": len(overlay),
             }
         return self.store.update(apply)
@@ -1132,6 +1203,48 @@ class PflanzenService:
             return {"status": status, "category": cat}
         return self.store.update(apply)
 
+    @staticmethod
+    def _clean_value(value: Any) -> Any:
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            return value.strip()[:4000]
+        if isinstance(value, (int, float, bool)):
+            return value
+        return json.dumps(value, ensure_ascii=False)[:4000]
+
+    @staticmethod
+    def _value_meta(entry: Dict[str, Any]) -> Dict[str, Any]:
+        """Baut den gespeicherten Wert inkl. optionaler Quellen-/Seitenangaben."""
+        raw_value = entry.get("value")
+        meta: Dict[str, Any] = {}
+        if isinstance(raw_value, dict) and "value" in raw_value:
+            meta.update({k: v for k, v in raw_value.items() if k != "value"})
+            raw_value = raw_value.get("value")
+        for field in ("source", "url", "page", "note", "citation"):
+            if entry.get(field) is not None:
+                meta[field] = entry.get(field)
+        value = PflanzenService._clean_value(raw_value)
+        if not meta:
+            return value
+        clean_meta: Dict[str, Any] = {"value": value}
+        for field, val in meta.items():
+            if val is None or val == "":
+                continue
+            if isinstance(val, (int, float, bool)):
+                clean_meta[field] = val
+            else:
+                clean_meta[field] = str(val).strip()[:2000]
+        return clean_meta
+
+    @staticmethod
+    def _display_value(value: Any) -> str:
+        if isinstance(value, dict) and "value" in value:
+            value = value.get("value")
+        if value is None:
+            return ""
+        return str(value).strip()
+
     def tool_set_values(self, args: Dict[str, Any]) -> Dict[str, Any]:
         category = args.get("category")
         if not isinstance(category, str) or not category.strip():
@@ -1146,7 +1259,13 @@ class PflanzenService:
         raw_values = args.get("values")
         entries: List[Tuple[str, Any]] = []
         if isinstance(raw_values, dict):
-            entries = [(str(k), v) for k, v in raw_values.items()]
+            for k, v in raw_values.items():
+                if isinstance(v, dict):
+                    entry = dict(v)
+                    entry.setdefault("value", entry.get("value"))
+                    entries.append((str(k), entry))
+                else:
+                    entries.append((str(k), {"value": v}))
         elif isinstance(raw_values, list):
             for item in raw_values:
                 if not isinstance(item, dict):
@@ -1155,7 +1274,7 @@ class PflanzenService:
                          or item.get("scientificName"))
                 if not isinstance(ident, str) or not ident.strip():
                     raise ValueError("Jeder Eintrag braucht 'identifier' (oder code/edvCode/scientificName).")
-                entries.append((ident.strip(), item.get("value")))
+                entries.append((ident.strip(), item))
         else:
             raise ValueError("'values' muss ein Objekt oder eine Liste von Einträgen sein.")
         if not entries:
@@ -1167,7 +1286,7 @@ class PflanzenService:
         resolved: List[Tuple[str, Any]] = []
         not_found: List[str] = []
         ambiguous: List[Dict[str, Any]] = []
-        for ident, value in entries:
+        for ident, entry in entries:
             plant = db.find_by_identifier(ident)
             if plant is None:
                 res = db.resolve_name(ident)
@@ -1180,22 +1299,23 @@ class PflanzenService:
             if plant is None:
                 not_found.append(ident)
                 continue
-            if value is None:
-                value = ""
-            if isinstance(value, str):
-                value = value.strip()[:4000]
-            elif not isinstance(value, (int, float, bool)):
-                value = json.dumps(value, ensure_ascii=False)[:4000]
-            resolved.append((plant_key(plant), value))
+            resolved.append((plant_key(plant), self._value_meta(entry)))
+
+        replace_all = bool(args.get("replace_all", False))
 
         def apply(state: Dict[str, Any]) -> Dict[str, Any]:
             values = state.setdefault("values", {})
-            mapping = values.setdefault(category, {})
+            if replace_all:
+                mapping: Dict[str, Any] = {}
+                values[category] = mapping
+            else:
+                mapping = values.setdefault(category, {})
             for key, value in resolved:
                 mapping[key] = value
             return {
                 "category": category,
                 "set": len(resolved),
+                "replace_all": replace_all,
                 "not_found": not_found,
                 "ambiguous": ambiguous,
                 "total_values": len(mapping),
@@ -1220,14 +1340,122 @@ class PflanzenService:
         result = []
         for key, value in list(mapping.items())[:limit]:
             plant = by_key.get(key, {})
-            result.append({
+            item = {
                 "key": key,
                 "code": plant.get("code", ""),
                 "edvCode": str(plant.get("edvCode", "") or ""),
                 "scientificName": plant.get("scientificName", ""),
                 "value": value,
-            })
+            }
+            result.append(item)
         return {"category": category, "count": len(mapping), "values": result}
+
+    def tool_get_missing_values(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Listet Pflanzen ohne (nicht-leeren) Wert für eine Kategorie."""
+        category = args.get("category")
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError("'category' muss ein Kategorie-Schlüssel sein.")
+        category = category.strip()
+        list_id = args.get("list")
+        limit = args.get("limit", 200)
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise ValueError("'limit' muss eine positive ganze Zahl sein.")
+        limit = min(limit, 1000)
+        db = self.db
+        if list_id:
+            state = self.store.load()
+            lst = (state.get("lists") or {}).get(list_id)
+            if not isinstance(lst, dict):
+                raise ValueError(f"Liste '{list_id}' nicht gefunden.")
+            if lst.get("mode", "manual") == "all":
+                plants = list(db.plants)
+            else:
+                by_edv = {str(p.get("edvCode") or ""): p for p in db.plants}
+                by_code = {}
+                for p in db.plants:
+                    by_code.setdefault(str(p.get("code") or "").lower(), []).append(p)
+                plants = []
+                for it in lst.get("items") or []:
+                    p = by_edv.get(str(it.get("edvCode") or ""))
+                    if p is None:
+                        hits = by_code.get(str(it.get("code") or "").lower())
+                        p = hits[0] if hits else None
+                    if p is not None:
+                        plants.append(p)
+        else:
+            plants = list(db.plants)
+        missing = []
+        for p in plants:
+            if not self._display_value(p.get(category)):
+                missing.append({
+                    "code": p.get("code", ""),
+                    "edvCode": str(p.get("edvCode", "") or ""),
+                    "scientificName": p.get("scientificName", ""),
+                    "germanName": p.get("germanName", ""),
+                })
+        return {
+            "category": category,
+            "total": len(plants),
+            "missing_count": len(missing),
+            "missing": missing[:limit],
+            "truncated": len(missing) > limit,
+        }
+
+    def tool_check_values(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Prüft, ob erwartete Werte (z.B. aus PDF) vollständig gespeichert sind."""
+        category = args.get("category")
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError("'category' muss ein Kategorie-Schlüssel sein.")
+        category = category.strip()
+        expected = args.get("expected")
+        if not isinstance(expected, list) or not expected:
+            raise ValueError("'expected' muss eine nicht-leere Liste von Bezeichnern oder {identifier, value}-Objekten sein.")
+        if len(expected) > MAX_VALUES_PER_CALL:
+            raise ValueError(f"Zu viele Einträge (max. {MAX_VALUES_PER_CALL}).")
+        db = self.db
+        missing: List[str] = []
+        mismatch: List[Dict[str, Any]] = []
+        unknown: List[str] = []
+        checked = 0
+        for item in expected:
+            if isinstance(item, str):
+                ident, expected_val = item, None
+            elif isinstance(item, dict):
+                ident = (item.get("identifier") or item.get("edvCode") or item.get("code")
+                         or item.get("scientificName"))
+                expected_val = item.get("value")
+            else:
+                raise ValueError("Einträge in 'expected' müssen Texte oder Objekte sein.")
+            if not isinstance(ident, str) or not ident.strip():
+                raise ValueError("Jeder Eintrag in 'expected' braucht einen Bezeichner.")
+            plant = db.find_by_identifier(ident)
+            if plant is None:
+                res = db.resolve_name(ident)
+                if res.get("status") == "matched":
+                    plant = db.find_by_identifier(str(res.get("edvCode") or "")) \
+                        or db.find_by_identifier(str(res.get("code") or ""))
+            if plant is None:
+                unknown.append(ident)
+                continue
+            checked += 1
+            stored = self._display_value(plant.get(category))
+            if not stored:
+                missing.append(ident)
+            elif expected_val is not None and str(expected_val).strip() != stored:
+                mismatch.append({
+                    "identifier": ident,
+                    "expected": str(expected_val).strip(),
+                    "stored": stored,
+                    "scientificName": plant.get("scientificName", ""),
+                })
+        return {
+            "category": category,
+            "checked": checked,
+            "ok": checked - len(missing) - len(mismatch),
+            "missing": missing,
+            "mismatch": mismatch,
+            "unknown": unknown,
+        }
 
     def tool_info(self, args: Dict[str, Any]) -> Dict[str, Any]:
         state = self.store.load()
@@ -1397,6 +1625,14 @@ def list_tools() -> Dict[str, Any]:
                         "name": {"type": "string", "description": "Anzeigename der Liste, z.B. 'Projekt Garten 2027'"},
                         "id": {"type": "string", "description": "Optional: Kurz-ID (Buchstaben/Ziffern/_), sonst aus Name abgeleitet"},
                         "description": {"type": "string", "description": "Optionale Beschreibung"},
+                        "mode": {
+                            "type": "string", "enum": ["manual", "all"], "default": "manual",
+                            "description": "manual = nur explizit eingetragene Pflanzen; all = alle Pflanzen der Datenbank (auch später hinzugefügte)",
+                        },
+                        "auto_add_new": {
+                            "type": "boolean", "default": False,
+                            "description": "Nur bei mode=manual: neu zur Datenbank hinzugefügte Pflanzen automatisch in diese Liste aufnehmen",
+                        },
                     },
                     "required": ["name"],
                 },
@@ -1495,21 +1731,28 @@ def list_tools() -> Dict[str, Any]:
                 "description": (
                     "Setzt Werte einer (bestehenden oder neuen) Kategorie für viele "
                     "Pflanzen. 'values' als Objekt {Code/EDV-Code/Name: Wert} oder "
-                    "Liste von {identifier|code|edvCode|scientificName, value}. "
-                    "Ideal, um z.B. eine Rote Liste aus einem PDF einzutragen. "
+                    "Liste von {identifier|code|edvCode|scientificName, value, "
+                    "source?, url?, page?, note?}. Mit url/page bekommt jeder Wert "
+                    "einen Link zur PDF-Quelle und Seitenzahl. replace_all=true "
+                    "ersetzt alle bisherigen Werte der Kategorie. Ideal, um z.B. "
+                    "eine Rote Liste aus einem PDF einzutragen/zu aktualisieren. "
                     "Änderungen gelten für alle Nutzer."
                 ),
                 "annotations": {"readOnlyHint": False, "destructiveHint": False},
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "category": {"type": "string", "description": "Kategorie-Schlüssel (z.B. 'roteListeAT2017')"},
+                        "category": {"type": "string", "description": "Kategorie-Schlüssel (z.B. 'roteListeAT2017' oder 'roteListeAT2022')"},
                         "values": {
-                            "description": "Objekt {Bezeichner: Wert} oder Liste von {identifier, value}",
+                            "description": "Objekt {Bezeichner: Wert} oder Liste von {identifier, value, source?, url?, page?, note?}",
                             "oneOf": [
                                 {"type": "object"},
                                 {"type": "array", "items": {"type": "object"}},
                             ],
+                        },
+                        "replace_all": {
+                            "type": "boolean", "default": False,
+                            "description": "Wenn true, werden alle bisherigen Werte dieser Kategorie vorher gelöscht",
                         },
                     },
                     "required": ["category", "values"],
@@ -1526,6 +1769,46 @@ def list_tools() -> Dict[str, Any]:
                         "limit": {"type": "integer", "default": 1000, "minimum": 1, "maximum": 5000},
                     },
                     "required": ["category"],
+                },
+            },
+            {
+                "name": "pflanzen_get_missing_values",
+                "description": (
+                    "Listet Pflanzen ohne Wert für eine Kategorie auf (z.B. um zu "
+                    "prüfen, ob alle Daten aus einem PDF übernommen wurden). "
+                    "Optional auf eine Liste eingeschränkt."
+                ),
+                "annotations": {"readOnlyHint": True},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "category": {"type": "string"},
+                        "list": {"type": "string", "description": "Optional: nur Pflanzen dieser Liste prüfen"},
+                        "limit": {"type": "integer", "default": 200, "minimum": 1, "maximum": 1000},
+                    },
+                    "required": ["category"],
+                },
+            },
+            {
+                "name": "pflanzen_check_values",
+                "description": (
+                    "Prüft, ob erwartete Werte (z.B. aus einem PDF) vollständig "
+                    "gespeichert sind: meldet fehlende, abweichende und unbekannte "
+                    "Pflanzen. 'expected' ist eine Liste von Bezeichnern oder "
+                    "{identifier, value}-Objekten."
+                ),
+                "annotations": {"readOnlyHint": True},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "category": {"type": "string"},
+                        "expected": {
+                            "type": "array",
+                            "items": {"oneOf": [{"type": "string"}, {"type": "object"}]},
+                            "description": "Erwartete Pflanzen (Code/EDV-Code/Name) oder {identifier, value}",
+                        },
+                    },
+                    "required": ["category", "expected"],
                 },
             },
             {
@@ -1558,6 +1841,8 @@ class MCPHandler:
             "pflanzen_add_category": self.service.tool_add_category,
             "pflanzen_set_values": self.service.tool_set_values,
             "pflanzen_get_values": self.service.tool_get_values,
+            "pflanzen_get_missing_values": self.service.tool_get_missing_values,
+            "pflanzen_check_values": self.service.tool_check_values,
             "pflanzen_info": self.service.tool_info,
         }
 

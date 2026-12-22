@@ -14,6 +14,12 @@
 
 'use strict';
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
+
 // ===== STATE =====
 const State = {
   plants: [],           // Alle Pflanzen in der Datenbank
@@ -510,8 +516,8 @@ function renderCategoryList() {
     <div class="category-item" draggable="true" data-key="${c.key}">
       <span class="drag-handle">⠿</span>
       <input type="checkbox" id="cat_${c.key}" ${State.enabledCategories.has(c.key) ? 'checked' : ''}>
-      <label for="cat_${c.key}">${c.label}</label>
-      <span class="cat-group" title="${SOURCES[c.source]?.name || ''}">${c.group}</span>
+      <label for="cat_${c.key}">${escapeHtml(c.label)}</label>
+      <span class="cat-group" title="${escapeHtml(SOURCES[c.source]?.name || '')}">${escapeHtml(c.group)}</span>
       <button class="cat-hide" data-hide="${c.key}" title="Kategorie ausblenden (nicht mehr anzeigen)">🗑</button>
     </div>
   `).join('');
@@ -589,7 +595,7 @@ function renderTable() {
   }
 
   // Header
-  const headerCells = cats.map(c => `<th title="${SOURCES[c.source]?.name || ''}">${c.label}</th>`).join('');
+  const headerCells = cats.map(c => `<th title="${escapeHtml(SOURCES[c.source]?.name || '')}">${escapeHtml(c.label)}</th>`).join('');
   const headerRow = `<tr>${headerCells}</tr>`;
 
   // Body
@@ -599,9 +605,25 @@ function renderTable() {
       if (val === null || val === undefined || val === '') val = '—';
       const srcId = p._sources?.[c.key] || c.source;
       const srcName = SOURCES[srcId]?.name || '';
-      const srcShort = SOURCES[srcId]?.citation || '';
+      const meta = getPlantValueMeta(p, c.key);
+      let title = 'Quelle: ' + srcName;
+      let display = escapeHtml(val);
+      if (meta) {
+        const parts = [];
+        const metaSource = meta.source ? (SOURCES[meta.source]?.name || meta.source) : '';
+        if (metaSource) parts.push('Quelle: ' + metaSource);
+        if (meta.page) parts.push('Seite ' + meta.page);
+        if (meta.note) parts.push(meta.note);
+        if (parts.length) title = parts.join(' · ');
+        let href = meta.url || (SOURCES[meta.source]?.url || '');
+        if (!href && typeof meta.source === 'string' && /^https?:\/\//i.test(meta.source)) href = meta.source;
+        if (href && /^(https?:\/\/|\/|data\/)/i.test(href)) {
+          if (meta.page && !/#/.test(href)) href += '#page=' + encodeURIComponent(meta.page);
+          display = `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${display}</a>`;
+        }
+      }
       const isSci = c.key === 'scientificName';
-      return `<td class="${isSci ? 'scientific' : ''}" title="Quelle: ${srcName}">${val}</td>`;
+      return `<td class="${isSci ? 'scientific' : ''}" title="${escapeHtml(title)}">${display}</td>`;
     }).join('');
     return `<tr>${cells}</tr>`;
   }).join('');
@@ -636,8 +658,20 @@ function getPlantValue(plant, key) {
   if (key.startsWith('roteListe') && key !== 'roteListeAT') {
     return plant[key] || '—';
   }
-  // Direkter Wert
-  return plant[key];
+  // Direkter Wert (ggf. Objekt {value, source, url, page, note})
+  const raw = plant[key];
+  if (raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'value')) {
+    return raw.value;
+  }
+  return raw;
+}
+
+function getPlantValueMeta(plant, key) {
+  const raw = plant ? plant[key] : null;
+  if (raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'value')) {
+    return raw;
+  }
+  return null;
 }
 
 function formatSchutzStatusTable(status) {

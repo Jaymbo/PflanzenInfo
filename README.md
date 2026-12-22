@@ -74,7 +74,6 @@ python3 merge_data.py            # → data/flora_austriaca_full.json
 | **BOKU/Karrer (2024)** | Numerische Ellenberg-Werte (L, T, K, F, R, N, S) | `boku_zeigerwerte.py` | 4.904 Arten |
 | **Info Flora (CH)** | Numerische Landolt-Werte, Lebensform, Lebensraum (Delarze 2015), IUCN-Status CH, Schutzstatus CH, Blütezeit, globale Verbreitung | `download_infoflora.py` + `parse_infoflora.py` | ~4.300+ Arten (~50% der AT-Arten in CH-Datenbank) |
 | **i-flora.com** | Synonyme, Lebensraum, Verbreitung Europa, Status (einheimisch/neophytisch), Familie/Gattung | `download_iflora.py` + `parse_iflora.py` | 2.935 Arten |
-| **FFH/Berner/CITES** | FFH-Richtlinie Anhänge, Berner Konvention, CITES | `build_schutzstatus.py` | 207 Arten (FFH: 56, Berner: 62, CITES: 150) |
 | **Rote Liste AT 2022** | IUCN-Kategorien (RE, CR, EN, VU, NT, LC, DD, NE) nach Schratt-Ehrendorfer et al. (2022) | `build_rote_liste_2022.py` | 1.113 Arten |
 
 ### Beide Rote-Liste-Systeme koexistieren
@@ -105,8 +104,6 @@ Jede Pflanze in `data/flora_austriaca_full.json` hat ~60 Felder, u.a.:
   "roteListeAT": "3",
   "roteListeAT2022": "LC",
   "ffhAnhangLegal": "—",
-  "bernerKonvention": "—",
-  "citesAnhang": "—",
   "roteListeCH": "—",
   "schutzstatusCH": "—",
 

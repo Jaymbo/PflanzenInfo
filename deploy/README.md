@@ -48,9 +48,15 @@ MCP-Server. Wer sie kennt, kann Daten ändern – deshalb nicht öffentlich post
 Für Clients mit Header-Unterstützung gibt es zusätzlich `--auth-token` bzw.
 `PFLANZEN_AUTH_TOKEN`.
 
-## Update
+## Update (Code-Änderungen kommen über GitHub)
 
 ```bash
 git pull
 docker compose up -d --build   # oder: systemctl --user restart pflanzeninfo
 ```
+
+Die Laufzeitdaten (ergänzte Pflanzen, Kategorien, Werte, Listen) liegen in
+`./shared_data/` bzw. `data/shared_state.json` und sind **nicht** im Git –
+Code-Updates überschreiben also keine Daten. Auf Windows-Rechnern erledigt
+`update.vbs` das `git pull` inkl. automatischer `safe.directory`-Korrektur
+(z.B. bei Netzlaufwerk `H:`).

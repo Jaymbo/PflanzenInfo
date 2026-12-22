@@ -60,20 +60,6 @@ const SOURCES = {
     license: "EU-Offiziell",
     description: "Fauna-Flora-Habitat-Richtlinie. Anhänge II (Art von gemeinschaftlichem Interesse), IV (Streng zu schützende Art), V (Art von gemeinschaftlichem Interesse, Entnahme regulierungsbedürftig)."
   },
-  bernerKonvention: {
-    name: "Berner Konvention",
-    url: "https://www.coe.int/en/web/conventions/full-list?module=treaty-detail&treatynum=104",
-    citation: "Übereinkommen über die Erhaltung der europäischen wildlebenden Pflanzen und Tiere und ihrer natürlichen Lebensräume (Bern, 19.9.1979). Anhang I: Streng geschützte Pflanzenarten.",
-    license: "Europarat",
-    description: "Berner Konvention (Appendix I): Streng geschützte Pflanzenarten Europas. Status 'Ja' = unter Berner Konvention geschützt."
-  },
-  cites: {
-    name: "CITES / Washingtoner Artenschutzübereinkommen",
-    url: "https://cites.org/eng/app/appendices.php",
-    citation: "Washingtoner Artenschutzübereinkommen (CITES) über den internationalen Handel mit gefährdeten Arten freilebender Tiere und Pflanzen. Anhang II: Streng geregelter Handel.",
-    license: "CITES Secretariat",
-    description: "CITES Anhänge: II = Arten, die durch Handel gefährdet sein könnten (alle Orchidaceae und Cactaceae)."
-  },
   gbif: {
     name: "GBIF (Global Biodiversity Information Facility)",
     url: "https://www.gbif.org/",

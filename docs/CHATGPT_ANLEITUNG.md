@@ -89,3 +89,43 @@ Die Web-App läuft unter derselben Adresse ohne `/mcp`, z.B.
 - **Löschen** erfordert immer eine Bestätigung (`confirm=true`).
 - **Keine Passwörter/Secrets** in Chats schreiben; der geheime MCP-Link sollte
   nicht öffentlich geteilt werden.
+
+## 5. Listen-Optionen, Quellenlinks & Kontrolle
+
+**Neue Liste mit Verhalten für fehlende/spätere Pflanzen**
+```
+Lege eine Liste "Alle Arten" an, die automatisch alle Pflanzen der Datenbank
+enthält (auch später hinzugefügte).
+```
+oder
+```
+Lege eine Liste "Neue Arten 2027" an, die neu hinzugefügte Pflanzen automatisch
+aufnimmt.
+```
+Optionen beim Anlegen: `mode="manual"` (nur eingetragene Pflanzen) oder
+`mode="all"` (alle Pflanzen der Datenbank, dynamisch); `auto_add_new=true`
+nimmt später neu ergänzte Pflanzen automatisch in eine manuelle Liste auf.
+Alte Listen lassen sich wieder löschen (ChatGPT: „Lösche die Liste …“).
+
+**Werte mit Link zur PDF und Seitenzahl**
+```
+Trage die Rote Liste 2022 aus dem PDF ein und verlinke jede Einstufung mit
+der PDF-Quelle und der Seitenzahl.
+```
+ChatGPT speichert dann pro Wert `url`/`page` mit; in der Tabelle ist der Wert
+anklickbar und führt direkt zur PDF-Seite.
+
+**Rote Liste aktualisieren**
+```
+Aktualisiere die Kategorie "Rote Liste AT (Schratt-Ehrendorfer 2022)" komplett
+aus dem angehängten PDF (alte Werte ersetzen).
+```
+Dafür gibt es `replace_all=true` in `pflanzen_set_values`.
+
+**Verlässlichkeit prüfen**
+```
+Prüfe, ob alle Arten aus dem PDF in der Kategorie "Rote Liste AT 2022"
+einen Wert haben, und zeig mir fehlende oder abweichende Einträge.
+```
+Dafür gibt es `pflanzen_check_values` (erwartete Liste abgleichen) und
+`pflanzen_get_missing_values` (Pflanzen ohne Wert auflisten).
