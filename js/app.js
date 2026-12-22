@@ -1194,6 +1194,7 @@ function setupProblemReporting() {
   const fab = document.getElementById('btnReportProblem');
   const modal = document.getElementById('problemModal');
   const text = document.getElementById('problemText');
+  const kindEl = document.getElementById('problemKind');
   const status = document.getElementById('problemStatus');
   const sendBtn = document.getElementById('btnProblemSend');
   const cancelBtn = document.getElementById('btnProblemCancel');
@@ -1227,7 +1228,7 @@ function setupProblemReporting() {
     fetch('/api/problems', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: value, page: location.href }),
+      body: JSON.stringify({ text: value, page: location.href, kind: kindEl ? kindEl.value : 'problem' }),
     })
       .then(r => r.json().catch(() => ({})).then(data => ({ ok: r.ok, data })))
       .then(({ ok, data }) => {

@@ -610,6 +610,23 @@ class PflanzenSharedTest(unittest.TestCase):
         self.assertEqual(keys["rote_liste_2017"]["missing_label"], "?")
         self.assertEqual(keys["roteListeAT2022"]["missing_note"], "Nicht im Dokument vorhanden")
 
+    def test_mcp_report_problem_and_feature(self):
+        responses = self.run_rpc([
+            call("pflanzen_report_problem", {
+                "text": "Bitte eine Excel-Funktion für Listen ergänzen.",
+                "kind": "feature", "page": "Liste Garten",
+            }, 1),
+            call("pflanzen_get_problems", {"status": "open"}, 2),
+        ])
+        rep = tool_json(responses[1])
+        self.assertTrue(rep["reported"])
+        self.assertEqual(rep["problem"]["kind"], "feature")
+        self.assertEqual(rep["problem"]["source"], "mcp")
+        got = tool_json(responses[2])
+        self.assertEqual(got["count"], 1)
+        self.assertEqual(got["problems"][0]["id"], rep["id"])
+        self.assertEqual(got["problems"][0]["kind"], "feature")
+
     def test_berner_and_cites_removed_from_categories(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location("pflanzen_mcp_mod", MCP)

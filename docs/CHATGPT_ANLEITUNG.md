@@ -148,3 +148,16 @@ Dafür gibt es `missing_label` und `missing_note` bei `pflanzen_add_category`
 (auch nachträglich mit `update_existing=true` für bestehende Kategorien).
 In der Tabelle sind Werte und Fehlanzeigen mit der Quelle verlinkt
 (bei eigenen Werten direkt zur PDF-Seite, z.B. `...pdf#page=12`).
+
+**Wünsche & Fehler melden (Programm entwickelt sich weiter)**
+Wenn du dir etwas wünschst, das mit den vorhandenen Funktionen nicht geht
+(z. B. neuer Export, neue Datenquelle, andere Darstellung), sag es ChatGPT
+einfach – z. B.:
+```
+Ich hätte gern einen Excel-Export mit allen Listen. Bitte melde das als
+Feature-Wunsch.
+```
+ChatGPT nutzt dafür `pflanzen_report_problem` (`kind="feature"` für Wünsche,
+`kind="problem"` für Fehler). Die Meldung landet bei der Entwicklung und wird
+automatisch bearbeitet. Alternativ gibt es in der Web-App unten rechts den
+Button **„🐞 Problem / Wunsch melden“**.

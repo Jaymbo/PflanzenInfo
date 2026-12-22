@@ -105,7 +105,12 @@ SERVER_INSTRUCTIONS = (
     "(z.B. 'Rote Liste AT 2017' aus einem PDF) anzulegen und Werte fuer Pflanzen "
     "zu setzen (mit url/page fuer Quellenlink); pflanzen_get_values/"
     "pflanzen_get_missing_values/pflanzen_check_values/pflanzen_info zum Pruefen. "
-    "Listen haben mode='manual' oder 'all' und auto_add_new. Workflow: Namen "
+    "Listen haben mode='manual' oder 'all' und auto_add_new. Wenn der Nutzer "
+    "einen Fehler findet oder sich etwas wuenscht, das mit den vorhandenen "
+    "Werkzeugen nicht umsetzbar ist (fehlende Funktion, Datenquelle, Darstellung, "
+    "Export), melde es mit pflanzen_report_problem (kind='problem' bzw. "
+    "'feature') und beschreibe es klar. Das Programm entwickelt sich durch diese "
+    "Meldungen automatisch weiter. Workflow: Namen "
     "mit pflanzen_add_names uebergeben (clear_existing=true ersetzt die Liste); "
     "bei 'ambiguous' nachfragen und mit pflanzen_add_codes eindeutig eintragen; "
     "bei 'not_found' mit pflanzen_search suchen oder den Namen erfragen. Nicht "
@@ -380,15 +385,19 @@ class ProblemsStore:
                         pass
                     lock_fh.close()
 
-    def add(self, text: str, page: str = "") -> Dict[str, Any]:
+    def add(self, text: str, page: str = "", kind: str = "problem",
+            source: str = "web") -> Dict[str, Any]:
+        if kind not in ("problem", "feature"):
+            kind = "problem"
         def apply(data: Dict[str, Any]) -> Dict[str, Any]:
             problem = {
                 "id": "p_" + uuid.uuid4().hex[:10],
                 "createdAt": now_iso(),
+                "kind": kind,
                 "text": text,
                 "page": page,
                 "status": "open",
-                "source": "web",
+                "source": source,
             }
             data.setdefault("problems", []).append(problem)
             return problem
@@ -1628,6 +1637,22 @@ class PflanzenService:
             })
         return {"lists_checked": len(results), "all_ok": all(r["missing_count"] == 0 for r in results), "lists": results}
 
+    def tool_report_problem(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        text = args.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("'text' muss eine nicht-leere Beschreibung sein.")
+        text = text.strip()
+        if len(text) > 5000:
+            raise ValueError("'text' ist zu lang (max. 5000 Zeichen).")
+        kind = args.get("kind") or "problem"
+        if kind not in ("problem", "feature"):
+            raise ValueError("'kind' muss 'problem' oder 'feature' sein.")
+        page = args.get("page") or ""
+        if not isinstance(page, str):
+            page = str(page)
+        problem = self.problems_store.add(text, page.strip()[:1000], kind=kind, source="mcp")
+        return {"reported": True, "id": problem["id"], "problem": problem}
+
     def tool_get_problems(self, args: Dict[str, Any]) -> Dict[str, Any]:
         status = args.get("status", "open")
         if status is not None and not isinstance(status, str):
@@ -2031,10 +2056,35 @@ def list_tools() -> Dict[str, Any]:
                 },
             },
             {
+                "name": "pflanzen_report_problem",
+                "description": (
+                    "Meldet ein Problem oder einen Feature-Wunsch an die "
+                    "Entwicklung von PflanzenInfo. Nutze dies, wenn der Nutzer "
+                    "einen Fehler findet ODER sich etwas wünscht, das mit den "
+                    "vorhandenen Werkzeugen nicht umsetzbar ist (z.B. neue "
+                    "Funktion, neue Datenquelle, andere Darstellung, neuer "
+                    "Export). kind='problem' für Fehler, kind='feature' für "
+                    "Wünsche. Beschreibe den Wunsch/das Problem klar und mit "
+                    "Beispiel. Die Meldung wird automatisch vom Entwicklungssystem "
+                    "aufgegriffen – so entwickelt sich PflanzenInfo durch "
+                    "Nutzerwünsche weiter."
+                ),
+                "annotations": {"readOnlyHint": False, "destructiveHint": False},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string", "description": "Klare Beschreibung des Problems oder Wunsches"},
+                        "kind": {"type": "string", "enum": ["problem", "feature"], "default": "problem"},
+                        "page": {"type": "string", "description": "Optional: betroffene Seite/Liste/Kontext"},
+                    },
+                    "required": ["text"],
+                },
+            },
+            {
                 "name": "pflanzen_get_problems",
                 "description": (
-                    "Gibt gemeldete Probleme aus dem Web-Formular zurück "
-                    "(Standard: offene Probleme; status='all' für alle)."
+                    "Gibt gemeldete Probleme und Feature-Wünsche zurück "
+                    "(Standard: offene; status='all' für alle)."
                 ),
                 "annotations": {"readOnlyHint": True},
                 "inputSchema": {
@@ -2090,6 +2140,7 @@ class MCPHandler:
             "pflanzen_get_missing_values": self.service.tool_get_missing_values,
             "pflanzen_check_values": self.service.tool_check_values,
             "pflanzen_validate_lists": self.service.tool_validate_lists,
+            "pflanzen_report_problem": self.service.tool_report_problem,
             "pflanzen_get_problems": self.service.tool_get_problems,
             "pflanzen_resolve_problem": self.service.tool_resolve_problem,
             "pflanzen_info": self.service.tool_info,
@@ -2630,9 +2681,12 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(page, str):
             page = str(page)
         page = page.strip()[:1000]
+        kind = payload.get("kind") or "problem"
+        if kind not in ("problem", "feature"):
+            kind = "problem"
         problems_file = self.mcp_server.problems_file or DEFAULT_PROBLEMS_FILE
         try:
-            problem = ProblemsStore(problems_file).add(text, page)
+            problem = ProblemsStore(problems_file).add(text, page, kind=kind, source="web")
         except Exception as err:
             print(f"pflanzen_mcp: Problemmeldung fehlgeschlagen: {err}", file=sys.stderr, flush=True)
             self._send_rpc_error(HTTPStatus.INTERNAL_SERVER_ERROR, -32603, "Speichern fehlgeschlagen.")

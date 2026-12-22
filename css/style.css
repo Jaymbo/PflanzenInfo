@@ -343,6 +343,17 @@ table.result-table td.scientific { font-style: italic; }
 }
 .problem-modal-card h3 { margin: 0 0 6px; font-size: 16px; }
 .problem-hint { margin: 0 0 10px; font-size: 12px; color: #5a6a5a; }
+.problem-kind {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border: 1px solid #c8d0c8;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  background: #fff;
+}
 .problem-modal-card textarea {
   width: 100%;
   box-sizing: border-box;
