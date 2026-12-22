@@ -704,6 +704,46 @@ class PflanzenStaticHttpTest(unittest.TestCase):
         status, _, _ = self.get("/mcp")
         self.assertEqual(status, 405)
 
+    def test_list_save_and_delete_api(self):
+        status, payload = http_post(self.base + "/api/lists", {
+            "name": "Mein Garten",
+            "description": "Testliste",
+            "mode": "manual",
+            "items": [{"code": "Corave"}, {"code": "Pruavi"}],
+        })
+        self.assertEqual(status, 201)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["status"], "created")
+        self.assertEqual(payload["id"], "mein_garten")
+        self.assertEqual(payload["count"], 2)
+
+        # Gleicher Name ohne overwrite -> Fehler
+        status, payload = http_post(self.base + "/api/lists", {
+            "name": "Mein Garten", "items": ["Corave"],
+        })
+        self.assertEqual(status, 400)
+        self.assertFalse(payload["ok"])
+
+        # Mit overwrite -> aktualisieren
+        status, payload = http_post(self.base + "/api/lists", {
+            "name": "Mein Garten", "overwrite": True, "items": ["Corave"],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["status"], "updated")
+        self.assertEqual(payload["count"], 1)
+
+        # GET /api/lists
+        with urllib.request.urlopen(self.base + "/api/lists", timeout=10) as resp:
+            lists = json.loads(resp.read())
+        self.assertTrue(any(l["id"] == "mein_garten" and l["count"] == 1 for l in lists["lists"]))
+
+        # Löschen
+        status, payload = http_post(self.base + "/api/lists/delete", {
+            "id": "mein_garten", "confirm": True,
+        })
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["deleted"])
+
     def test_problem_report_and_resolve(self):
         # Web-Formular meldet ein Problem
         status, payload = http_post(self.base + "/api/problems", {

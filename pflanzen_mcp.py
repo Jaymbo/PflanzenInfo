@@ -1107,6 +1107,92 @@ class PflanzenService:
             return {"created": True, **self._list_summary(lst)}
         return self.store.update(apply)
 
+    def tool_save_list(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Legt eine Liste an oder überschreibt sie mit den übergebenen Pflanzen."""
+        name = args.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("'name' muss ein nicht-leerer Text sein.")
+        name = name.strip()[:120]
+        list_id = args.get("id") or slugify_key(name)
+        if not isinstance(list_id, str) or not CATEGORY_KEY_RE.match(list_id):
+            raise ValueError("Ungültige Listen-ID (erlaubt: Buchstaben, Ziffern, _).")
+        if list_id == DEFAULT_LIST_ID:
+            raise ValueError("Die Standardliste 'ki' kann nicht überschrieben werden.")
+        description = args.get("description") or ""
+        if not isinstance(description, str):
+            raise ValueError("'description' muss ein Text sein.")
+        mode = args.get("mode") or "manual"
+        if mode not in ("manual", "all"):
+            raise ValueError("'mode' muss 'manual' oder 'all' sein.")
+        auto_add_new = bool(args.get("auto_add_new", False))
+        overwrite = bool(args.get("overwrite", False))
+        raw_items = args.get("items") or []
+        if not isinstance(raw_items, list):
+            raise ValueError("'items' muss eine Liste von Codes/EDV-Codes sein.")
+        if len(raw_items) > MAX_LIST_ENTRIES:
+            raise ValueError(f"Zu viele Einträge (max. {MAX_LIST_ENTRIES}).")
+
+        db = self.db
+        plants: List[Dict[str, Any]] = []
+        invalid: List[str] = []
+        seen = set()
+        for item in raw_items:
+            if isinstance(item, dict):
+                ident = item.get("edvCode") or item.get("code") or item.get("scientificName")
+            else:
+                ident = item
+            if not isinstance(ident, str) or not ident.strip():
+                invalid.append(str(item))
+                continue
+            plant = db.find_by_identifier(ident)
+            if plant is None:
+                res = db.resolve_name(ident)
+                if res.get("status") == "matched":
+                    plant = db.find_by_identifier(str(res.get("edvCode") or "")) \
+                        or db.find_by_identifier(str(res.get("code") or ""))
+            if plant is None:
+                invalid.append(ident)
+                continue
+            key = self._item_key(self._list_item(plant))
+            if key in seen:
+                continue
+            seen.add(key)
+            plants.append(plant)
+
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            lists = state.setdefault("lists", {})
+            existing = lists.get(list_id)
+            if existing is not None and not overwrite:
+                raise ValueError(
+                    f"Liste '{name}' existiert bereits. Zum Überschreiben overwrite=true setzen."
+                )
+            ts = now_iso()
+            if isinstance(existing, dict):
+                lst = existing
+                lst["name"] = name
+                lst["description"] = description[:500]
+                lst["mode"] = mode
+                lst["auto_add_new"] = auto_add_new
+                lst["updatedAt"] = ts
+                status = "updated"
+            else:
+                lst = {
+                    "id": list_id, "name": name, "description": description[:500],
+                    "mode": mode, "auto_add_new": auto_add_new,
+                    "createdAt": ts, "updatedAt": ts, "items": [],
+                }
+                lists[list_id] = lst
+                status = "created"
+            lst["items"] = [self._list_item(p) for p in plants] if mode == "manual" else []
+            self._mirror_default(lst)
+            return {
+                "status": status,
+                **self._list_summary(lst),
+                "invalid_items": invalid,
+                "saved_items": len(plants),
+            }
+        return self.store.update(apply)
+
     def tool_list_list(self, args: Dict[str, Any]) -> Dict[str, Any]:
         state = self.store.load()
         lists = self._all_lists(state)
@@ -2666,6 +2752,13 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
         if self._request_path() == "/api/problems":
             self._handle_get_problems()
             return
+        if self._request_path() == "/api/lists":
+            try:
+                data = self.mcp_server.mcp_handler.service.tool_list_list({})
+            except Exception:
+                data = {"count": 0, "lists": []}
+            self._send_payload(HTTPStatus.OK, {"ok": True, **data}, {"Cache-Control": "no-store"})
+            return
         self._serve_static(head_only=False)
 
     def do_HEAD(self) -> None:  # noqa: N802
@@ -2678,6 +2771,56 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
     do_OPTIONS = _handle_unsupported_method
     do_PUT = _handle_unsupported_method
     do_PATCH = _handle_unsupported_method
+
+    def _read_json_body(self, max_bytes: int = 200_000) -> Optional[Dict[str, Any]]:
+        content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if content_type and content_type != "application/json":
+            self._send_payload(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"ok": False, "error": "Content-Type muss application/json sein."})
+            return None
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Ungültiger Content-Length."})
+            return None
+        if length <= 0 or length > max_bytes:
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Ungültiger Request-Body."})
+            return None
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Parse error"})
+            return None
+        if not isinstance(payload, dict):
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "JSON-Objekt erwartet."})
+            return None
+        return payload
+
+    def _handle_save_list(self) -> None:
+        payload = self._read_json_body()
+        if payload is None:
+            return
+        try:
+            result = self.mcp_server.mcp_handler.service.tool_save_list(payload)
+        except ValueError as err:
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(err)})
+            return
+        except Exception as err:
+            print(f"pflanzen_mcp: Liste speichern fehlgeschlagen: {err}", file=sys.stderr, flush=True)
+            self._send_payload(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Interner Fehler."})
+            return
+        self._send_payload(HTTPStatus.CREATED if result.get("status") == "created" else HTTPStatus.OK,
+                           {"ok": True, **result})
+
+    def _handle_delete_list(self) -> None:
+        payload = self._read_json_body()
+        if payload is None:
+            return
+        try:
+            result = self.mcp_server.mcp_handler.service.tool_list_delete(payload)
+        except ValueError as err:
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(err)})
+            return
+        self._send_payload(HTTPStatus.OK, {"ok": True, **result})
 
     def _handle_report_problem(self) -> None:
         """POST /api/problems – Problemmeldung aus dem Web-Formular speichern."""
@@ -2729,6 +2872,12 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 (http.server-Namensschema)
         if self._request_path() == "/api/problems":
             self._handle_report_problem()
+            return
+        if self._request_path() == "/api/lists":
+            self._handle_save_list()
+            return
+        if self._request_path() == "/api/lists/delete":
+            self._handle_delete_list()
             return
         if not self._check_common():
             return

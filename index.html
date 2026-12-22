@@ -39,6 +39,7 @@
     <span class="topbar-divider" aria-hidden="true"></span>
     <label class="topbar-label" for="listSelect">Liste</label>
     <select id="listSelect" title="Liste auswählen"></select>
+    <button id="btnDeleteList" class="topbar-icon" title="Ausgewählte Liste löschen" aria-label="Ausgewählte Liste löschen"><svg class="icon"><use href="#i-trash"></use></svg></button>
     <button id="btnLoadKiList" class="topbar-primary" title="Ausgewählte Pflanzenliste laden"><svg class="icon"><use href="#i-spark"></use></svg><span>Liste laden</span></button>
     <details class="help-dropdown">
       <summary><svg class="icon"><use href="#i-help"></use></svg><span>Hilfe</span></summary>
@@ -81,6 +82,7 @@
       <h2><svg class="icon"><use href="#i-list"></use></svg>Ausgewählte Pflanzen</h2>
       <div class="panel-actions">
         <span id="selectionCount" class="count-badge">0 Pflanzen</span>
+        <button id="btnSaveList" class="save-list-btn" title="Aktuelle Auswahl als Liste speichern"><svg class="icon"><use href="#i-save"></use></svg>Liste speichern</button>
         <button id="btnClearSelection" title="Alle entfernen">Alle leeren</button>
       </div>
     </div>
@@ -158,6 +160,31 @@
       <button id="btnProblemSend" type="button" class="primary">Absenden</button>
     </div>
     <div id="problemStatus" class="problem-status"></div>
+  </div>
+</div>
+
+<!-- Liste speichern -->
+<div id="saveListModal" class="problem-modal" hidden>
+  <div class="problem-modal-card" role="dialog" aria-modal="true" aria-labelledby="saveListTitle">
+    <button id="btnSaveListClose" class="problem-close" type="button" aria-label="Schließen"><svg class="icon"><use href="#i-close"></use></svg></button>
+    <h3 id="saveListTitle">Liste speichern</h3>
+    <p class="problem-hint" id="saveListCountHint">Aktuelle Auswahl als Liste speichern.</p>
+    <label class="field-label" for="saveListName">Listenname</label>
+    <input id="saveListName" class="modal-input" type="text" maxlength="120" placeholder="z. B. Garten, Projekt Renaturierung …" autocomplete="off">
+    <label class="field-label" for="saveListDescription">Beschreibung (optional)</label>
+    <input id="saveListDescription" class="modal-input" type="text" maxlength="500" placeholder="Kurze Beschreibung …" autocomplete="off">
+    <label class="field-label" for="saveListMode">Inhalt der Liste</label>
+    <select id="saveListMode" class="problem-kind">
+      <option value="manual">Nur die ausgewählten Pflanzen (manuell)</option>
+      <option value="all">Alle Pflanzen der Datenbank (automatisch)</option>
+    </select>
+    <label class="check-row"><input type="checkbox" id="saveListAutoAdd"><span>Neu hinzugefügte Pflanzen automatisch aufnehmen</span></label>
+    <label class="check-row"><input type="checkbox" id="saveListOverwrite"><span>Bestehende Liste mit gleichem Namen überschreiben</span></label>
+    <div class="problem-actions">
+      <button id="btnSaveListCancel" type="button">Abbrechen</button>
+      <button id="btnSaveListSubmit" type="button" class="primary">Speichern</button>
+    </div>
+    <div id="saveListStatus" class="problem-status"></div>
   </div>
 </div>
 

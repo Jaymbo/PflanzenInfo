@@ -1183,6 +1183,9 @@ function setupEventListeners() {
   // Problemmeldung
   setupProblemReporting();
 
+  // Liste speichern / löschen
+  setupListSaving();
+
   // Tastaturkürzel
   document.addEventListener('keydown', (e) => {
     // Strg+C im Tabellenbereich: Tabelle kopieren (wenn nichts selektiert)
@@ -1191,6 +1194,126 @@ function setupEventListeners() {
       copyTableAsHTML();
     }
   });
+}
+
+// ===== LISTE SPEICHERN / LÖSCHEN =====
+function setupListSaving() {
+  const btnSave = document.getElementById('btnSaveList');
+  const modal = document.getElementById('saveListModal');
+  const nameInput = document.getElementById('saveListName');
+  const descInput = document.getElementById('saveListDescription');
+  const modeSel = document.getElementById('saveListMode');
+  const autoAdd = document.getElementById('saveListAutoAdd');
+  const overwrite = document.getElementById('saveListOverwrite');
+  const status = document.getElementById('saveListStatus');
+  const countHint = document.getElementById('saveListCountHint');
+  const submitBtn = document.getElementById('btnSaveListSubmit');
+  const cancelBtn = document.getElementById('btnSaveListCancel');
+  const closeBtn = document.getElementById('btnSaveListClose');
+  if (!btnSave || !modal || !nameInput || !status || !submitBtn || !cancelBtn) return;
+
+  const open = () => {
+    modal.hidden = false;
+    status.textContent = '';
+    status.className = 'problem-status';
+    nameInput.value = '';
+    if (descInput) descInput.value = '';
+    if (modeSel) modeSel.value = 'manual';
+    if (autoAdd) autoAdd.checked = false;
+    if (overwrite) overwrite.checked = false;
+    if (countHint) {
+      countHint.textContent = State.selection.length > 0
+        ? `${State.selection.length} ausgewählte Pflanze${State.selection.length !== 1 ? 'n' : ''} werden gespeichert.`
+        : 'Aktuell sind keine Pflanzen ausgewählt – du kannst trotzdem eine (leere) Liste anlegen.';
+    }
+    nameInput.focus();
+  };
+  const close = () => { modal.hidden = true; };
+
+  btnSave.addEventListener('click', open);
+  cancelBtn.addEventListener('click', close);
+  if (closeBtn) closeBtn.addEventListener('click', close);
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !modal.hidden) close();
+  });
+
+  submitBtn.addEventListener('click', () => {
+    const name = nameInput.value.trim();
+    if (!name) {
+      status.textContent = 'Bitte gib einen Listennamen ein.';
+      status.className = 'problem-status err';
+      nameInput.focus();
+      return;
+    }
+    const items = getSelectedPlants().map(p => ({
+      code: p.code, edvCode: p.edvCode, scientificName: p.scientificName, germanName: p.germanName,
+    }));
+    const payload = {
+      name,
+      description: descInput ? descInput.value.trim() : '',
+      mode: modeSel ? modeSel.value : 'manual',
+      auto_add_new: autoAdd ? autoAdd.checked : false,
+      overwrite: overwrite ? overwrite.checked : false,
+      items,
+    };
+    submitBtn.disabled = true;
+    status.textContent = 'Wird gespeichert …';
+    status.className = 'problem-status';
+    fetch('/api/lists', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+      .then(r => r.json().catch(() => ({})).then(data => ({ ok: r.ok, data })))
+      .then(({ ok, data }) => {
+        if (!ok || !data.ok) throw new Error(data.error || 'Speichern fehlgeschlagen');
+        status.textContent = `Liste „${data.name}“ ${data.status === 'updated' ? 'aktualisiert' : 'gespeichert'} (${data.count} Pflanzen).`;
+        status.className = 'problem-status ok';
+        return loadSharedState().then(() => {
+          const sel = document.getElementById('listSelect');
+          if (sel) sel.value = data.id;
+          setTimeout(close, 1200);
+        });
+      })
+      .catch(err => {
+        status.textContent = 'Fehler: ' + err.message;
+        status.className = 'problem-status err';
+      })
+      .finally(() => { submitBtn.disabled = false; });
+  });
+
+  // Ausgewählte Liste löschen
+  const btnDelete = document.getElementById('btnDeleteList');
+  if (btnDelete) {
+    btnDelete.addEventListener('click', () => {
+      const sel = document.getElementById('listSelect');
+      const id = sel ? sel.value : '';
+      if (!id) return;
+      if (id === 'ki') {
+        alert('Die Standardliste kann nicht gelöscht werden.');
+        return;
+      }
+      const entry = (State.lists || []).find(l => l.id === id);
+      const label = entry ? entry.name : id;
+      if (!confirm(`Liste „${label}“ wirklich löschen?`)) return;
+      fetch('/api/lists/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, confirm: true }),
+      })
+        .then(r => r.json().catch(() => ({})).then(data => ({ ok: r.ok, data })))
+        .then(({ ok, data }) => {
+          if (!ok || !data.ok) throw new Error(data.error || 'Löschen fehlgeschlagen');
+          return loadSharedState().then(() => {
+            const s2 = document.getElementById('listSelect');
+            if (s2) s2.value = 'ki';
+            alert(`Liste „${label}“ wurde gelöscht.`);
+          });
+        })
+        .catch(err => alert('Löschen fehlgeschlagen: ' + err.message));
+    });
+  }
 }
 
 // ===== PROBLEMMELDUNG =====

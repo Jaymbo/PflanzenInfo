@@ -623,3 +623,23 @@ table.result-table td a:hover { text-decoration-color: currentColor; }
   flex-shrink: 0;
 }
 .source-legend b { color: var(--green-dark); }
+
+/* ===== Liste speichern ===== */
+.topbar-icon { padding: 0 9px !important; }
+.save-list-btn { border-color: var(--green-mid) !important; color: var(--green-dark) !important; background: var(--green-soft) !important; font-weight: 600 !important; }
+.save-list-btn:hover { background: var(--green-light) !important; }
+.field-label { display: block; margin: 9px 0 4px; font-size: 11.5px; font-weight: 600; color: var(--text-muted); }
+.modal-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 13px;
+  background: #fff;
+  outline: none;
+  transition: border-color .15s, box-shadow .15s;
+}
+.modal-input:focus { border-color: var(--green-leaf); box-shadow: 0 0 0 3px rgba(67,160,71,.15); }
+.check-row { display: flex; align-items: center; gap: 8px; margin-top: 9px; font-size: 12.5px; color: var(--text); cursor: pointer; }
+.check-row input { accent-color: var(--green-mid); width: 15px; height: 15px; }
