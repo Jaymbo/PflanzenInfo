@@ -3,6 +3,7 @@
 Tests für pflanzen_mcp.py (stdio JSON-RPC und Streamable HTTP).
 Aufruf: python3 tests/test_pflanzen_mcp.py
 """
+import gzip
 import json
 import socket
 import subprocess
@@ -732,6 +733,35 @@ class PflanzenStaticHttpTest(unittest.TestCase):
         except urllib.error.HTTPError as err:
             return err.code, err.headers.get("Content-Type", ""), err.read()
 
+    def get_with_headers(self, path, headers):
+        req = urllib.request.Request(self.base + path, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, resp.headers, resp.read()
+        except urllib.error.HTTPError as err:
+            return err.code, err.headers, err.read()
+
+    def test_shared_state_gzip(self):
+        """Dynamische shared_state.json wird komprimiert und per ETag revalidiert."""
+        # State-Datei anlegen (sonst existiert sie noch nicht -> kein ETag)
+        status, payload = http_post(self.base + "/api/lists", {
+            "name": "Gzip Test", "id": "gzip_test", "items": [{"code": "Picabi"}],
+        })
+        self.assertIn(status, (200, 201), payload)
+        status, headers, body = self.get_with_headers(
+            "/data/shared_state.json", {"Accept-Encoding": "gzip"})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Encoding"), "gzip")
+        self.assertIn("Accept-Encoding", headers.get("Vary", ""))
+        self.assertIn("lists", json.loads(gzip.decompress(body)))
+        etag = headers.get("ETag")
+        self.assertTrue(etag)
+        # Unveränderte Datei -> 304 Not Modified
+        status, headers, body = self.get_with_headers(
+            "/data/shared_state.json", {"Accept-Encoding": "gzip", "If-None-Match": etag})
+        self.assertEqual(status, 304)
+        self.assertEqual(body, b"")
+
     def test_static_app_and_state(self):
         status, ctype, body = self.get("/")
         self.assertEqual(status, 200)
@@ -917,6 +947,20 @@ class PflanzenStaticHttpTest(unittest.TestCase):
         ids = [l["id"] for l in json.loads(body)["lists"]]
         self.assertIn("spezial_id", ids)
         self.assertNotIn("mein_spezial", ids)
+
+    def test_standard_list_can_be_deleted_and_stays_gone(self):
+        # Standardliste anlegen/überschreiben und löschen
+        status, payload = http_post(self.base + "/api/lists", {
+            "name": "Standardliste", "id": "ki", "overwrite": True,
+            "items": [{"code": "Picabi"}],
+        })
+        self.assertIn(status, (200, 201), payload)
+        status, payload = http_post(self.base + "/api/lists/delete", {"id": "ki", "confirm": True})
+        self.assertEqual(status, 200, payload)
+        self.assertTrue(payload["deleted"])
+        status, _, body = self.get("/api/lists")
+        ids = [l["id"] for l in json.loads(body)["lists"]]
+        self.assertNotIn("ki", ids)
 
     def test_excel_export_and_profiles_api(self):
         # Liste mit Biotoptypen anlegen

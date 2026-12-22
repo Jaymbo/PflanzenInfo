@@ -14,8 +14,12 @@
 
 'use strict';
 
+// Schneller Pfad: die meisten Zellwerte enthalten keine Sonderzeichen.
+const HTML_SPECIAL_RE = /[&<>"']/;
 function escapeHtml(value) {
-  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+  const s = value === null || value === undefined ? '' : String(value);
+  if (!HTML_SPECIAL_RE.test(s)) return s;
+  return s.replace(/[&<>"']/g, ch => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[ch]));
 }
@@ -186,7 +190,7 @@ function applyStoredImports() {
  * Fehlt die Datei (z.B. rein lokaler Betrieb), läuft die App wie bisher weiter.
  */
 function fetchSharedState() {
-  return fetch('data/shared_state.json', { cache: 'no-store' })
+  return fetch('data/shared_state.json', { cache: 'no-cache' })
     .then(r => (r.ok ? r.json() : null))
     .catch(() => null);
 }
@@ -287,7 +291,7 @@ function applySharedState(state) {
       count: Array.isArray(l.items) ? l.items.length : 0,
       updatedAt: l.updatedAt || null,
     }));
-  if (!lists.some(l => l.id === 'ki')) {
+  if (lists.length === 0 && !st.default_list_deleted && !lists.some(l => l.id === 'ki')) {
     lists.unshift({ id: 'ki', name: 'Standardliste', count: 0, updatedAt: null });
   }
   lists.sort((a, b) => (a.id === 'ki' ? -1 : b.id === 'ki' ? 1 : a.name.localeCompare(b.name, 'de')));
@@ -471,8 +475,34 @@ function clearSelection() {
   updateSearchResultsHighlight();
 }
 
+// Index code → Pflanze (einmalig aufgebaut, bei neuem State.plants-Array erneuert).
+// Ersetzt die frühere lineare Suche über alle ~10.000 Pflanzen pro Auswahl-Code.
+let _plantIndex = { source: null, map: null };
+function getPlantIndex() {
+  if (_plantIndex.source !== State.plants || !_plantIndex.map) {
+    const map = new Map();
+    for (const p of State.plants) {
+      if (p && p.code && !map.has(p.code)) map.set(p.code, p);
+    }
+    _plantIndex = { source: State.plants, map };
+  }
+  return _plantIndex.map;
+}
+
+function getPlantByCode(code) {
+  const idx = getPlantIndex();
+  let plant = idx.get(code);
+  if (!plant) {
+    // Fallback, falls sich ein Code seit dem Indexaufbau geändert hat
+    plant = State.plants.find(p => p && p.code === code);
+    if (plant) idx.set(code, plant);
+  }
+  return plant;
+}
+
 function getSelectedPlants() {
-  return State.selection.map(code => State.plants.find(p => p.code === code)).filter(p => p);
+  const idx = getPlantIndex();
+  return State.selection.map(code => idx.get(code)).filter(p => p);
 }
 
 // ===== VERLAUF =====
@@ -505,8 +535,14 @@ function restoreHistoryEntry(entry) {
 // ===== RENDERING =====
 
 // --- Suchergebnisse ---
+// Bei sehr kurzen Suchbegriffen passen tausende Treffer; mehr als diese Anzahl
+// zu rendern bringt keinen Nutzen, blockiert aber den Browser.
+const MAX_RENDERED_RESULTS = 200;
+
 function renderSearchResults(query) {
   const container = document.getElementById('searchResults');
+  // Scrollposition erhalten (z.B. wenn ein Treffer in der Mitte angeklickt wird)
+  const prevScroll = container.scrollTop;
   if (!query || query.trim().length === 0) {
     container.innerHTML = '';
     return;
@@ -522,8 +558,11 @@ function renderSearchResults(query) {
     if (addBtn) addBtn.addEventListener('click', () => openPlantModal(query.trim()));
     return;
   }
-  container.innerHTML = results.map(p => {
-    const isSel = State.selection.includes(p.code);
+  const selected = new Set(State.selection);
+  const total = results.length;
+  const shown = results.slice(0, MAX_RENDERED_RESULTS);
+  let html = shown.map(p => {
+    const isSel = selected.has(p.code);
     const schutz = formatSchutzStatus(p.schutzStatus);
     return `
       <div class="result-item ${isSel ? 'already-selected' : ''}" data-code="${p.code}">
@@ -532,18 +571,11 @@ function renderSearchResults(query) {
       </div>
     `;
   }).join('');
-
-  // Click-Handler
-  container.querySelectorAll('.result-item').forEach(el => {
-    el.addEventListener('click', () => {
-      const code = el.dataset.code;
-      if (State.selection.includes(code)) {
-        removeFromSelection(code);
-      } else {
-        addToSelection(code);
-      }
-    });
-  });
+  if (total > shown.length) {
+    html += `<div class="empty-hint">… ${total - shown.length} weitere Treffer – Suche eingrenzen.</div>`;
+  }
+  container.innerHTML = html;
+  container.scrollTop = prevScroll;
 }
 
 function updateSearchResultsHighlight() {
@@ -579,13 +611,9 @@ function renderSelection() {
         <span class="sel-name">${p.scientificName}</span>
         <span class="sel-meta">${p.code}${p.germanName ? ' · ' + p.germanName.split(',')[0] : ''}</span>
       </div>
-      <button data-code="${p.code}" title="Entfernen">✕</button>
+      <button data-code="${escapeHtml(p.code || '')}" title="Entfernen">✕</button>
     </div>
   `).join('');
-
-  container.querySelectorAll('button[data-code]').forEach(btn => {
-    btn.addEventListener('click', () => removeFromSelection(btn.dataset.code));
-  });
 }
 
 // --- Kategorien-Liste ---
@@ -699,30 +727,47 @@ function renderTable() {
     return;
   }
 
+  // Spalten-Metadaten einmal vorbereiten (statt pro Zelle neu)
+  const colMeta = cats.map(c => {
+    const isCustom = !CATEGORIES_BASE_KEYS.has(c.key);
+    const srcObj = SOURCES[c.source] || null;
+    return {
+      c,
+      key: c.key,
+      isCustom,
+      srcObj,
+      srcName: srcObj?.name || '',
+      srcUrl: srcObj?.url || '',
+      missingLabel: escapeHtml(c.missing_label || (isCustom ? '?' : '—')),
+      missingNote: c.missing_note || (isCustom ? 'Nicht im Dokument vorhanden' : 'Keine Angabe in der Quelle'),
+      isSci: c.key === 'scientificName',
+    };
+  });
+
   // Header
-  const headerCells = cats.map(c => `<th title="${escapeHtml(SOURCES[c.source]?.name || '')}">${escapeHtml(catLabel(c))}</th>`).join('');
+  const headerCells = colMeta.map(m => `<th title="${escapeHtml(m.srcName)}">${escapeHtml(catLabel(m.c))}</th>`).join('');
   const headerRow = `<tr>${headerCells}</tr>`;
 
   // Body
   const bodyRows = plants.map(p => {
-    const cells = cats.map(c => {
+    const rowCode = escapeHtml(p.code || '');
+    const rowEdv = escapeHtml(p.edvCode || '');
+    const cells = colMeta.map(m => {
+      const c = m.c;
       const rawVal = getPlantValue(p, c.key);
       const missing = (rawVal === null || rawVal === undefined || rawVal === '');
       const srcId = p._sources?.[c.key] || c.source;
-      const srcObj = SOURCES[srcId] || SOURCES[c.source] || null;
+      const srcObj = SOURCES[srcId] || m.srcObj;
       const srcName = srcObj?.name || '';
       const meta = getPlantValueMeta(p, c.key);
-      const isCustom = !CATEGORIES_BASE_KEYS.has(c.key);
       let display;
       let title;
       let href = '';
 
       if (missing) {
-        const missingLabel = c.missing_label || (isCustom ? '?' : '—');
-        const missingNote = c.missing_note || (isCustom ? 'Nicht im Dokument vorhanden' : 'Keine Angabe in der Quelle');
-        display = escapeHtml(missingLabel);
-        title = missingNote + (srcName ? ' · Quelle: ' + srcName : '');
-        href = srcObj?.url || '';
+        display = m.missingLabel;
+        title = m.missingNote + (srcName ? ' · Quelle: ' + srcName : '');
+        href = srcObj?.url || m.srcUrl;
       } else {
         display = escapeHtml(rawVal);
         title = 'Quelle: ' + srcName;
@@ -750,9 +795,8 @@ function renderTable() {
         if (evLabel) title += ' · ' + evLabel;
         if (!meta.url && !meta.source && evidence === 'manual') title += ' · keine Quelle hinterlegt';
       }
-      const isSci = c.key === 'scientificName';
-      const classes = [isSci ? 'scientific' : '', 'editable-cell', evidence ? 'ev-' + evidence : ''].filter(Boolean).join(' ');
-      return `<td class="${classes}" data-code="${escapeHtml(p.code || '')}" data-edv="${escapeHtml(p.edvCode || '')}" data-cat="${escapeHtml(c.key)}" title="${escapeHtml(title)}">${display}</td>`;
+      const classes = [m.isSci ? 'scientific' : '', 'editable-cell', evidence ? 'ev-' + evidence : ''].filter(Boolean).join(' ');
+      return `<td class="${classes}" data-code="${rowCode}" data-edv="${rowEdv}" data-cat="${m.key}" title="${escapeHtml(title)}">${display}</td>`;
     }).join('');
     return `<tr>${cells}</tr>`;
   }).join('');
@@ -875,7 +919,7 @@ function renderHistory() {
     const timeStr = time.toLocaleString('de-AT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
     const count = entry.selection.length;
     const plants = entry.selection.map(code => {
-      const p = State.plants.find(pl => pl.code === code);
+      const p = getPlantByCode(code);
       return p ? p.scientificName : code;
     }).join(', ');
     return `
@@ -1222,7 +1266,7 @@ function plantMergeKey(p) {
  */
 function loadListById(listId, silent) {
   listId = listId || State.activeListId || 'ki';
-  fetch('data/shared_state.json', { cache: 'no-store' })
+  fetch('data/shared_state.json', { cache: 'no-cache' })
     .then(r => (r.ok ? r.json() : null))
     .then(state => {
       if (state) applySharedState(state);
@@ -1231,7 +1275,7 @@ function loadListById(listId, silent) {
         return { items: lst.items, updatedAt: lst.updatedAt, name: lst.name || listId };
       }
       if (listId === 'ki') {
-        return fetch('data/ki_liste.json', { cache: 'no-store' })
+        return fetch('data/ki_liste.json', { cache: 'no-cache' })
           .then(r => {
             if (r.status === 404) {
               const err = new Error('noch keine Liste vorhanden');
@@ -1268,6 +1312,7 @@ function loadListById(listId, silent) {
         }
       }
       const codes = [];
+      const seenCodes = new Set();
       const missing = [];
       for (const item of rawItems) {
         let plant = null;
@@ -1280,7 +1325,10 @@ function loadListById(listId, silent) {
           missing.push(item && (item.scientificName || item.code) || '?');
           continue;
         }
-        if (!codes.includes(plant.code)) codes.push(plant.code);
+        if (!seenCodes.has(plant.code)) {
+          seenCodes.add(plant.code);
+          codes.push(plant.code);
+        }
       }
       State.selection = codes;
       updateListSelect();
@@ -1347,6 +1395,19 @@ function setupEventListeners() {
 
   // Auswahl leeren
   document.getElementById('btnClearSelection').addEventListener('click', clearSelection);
+
+  // Event-Delegation: ein Listener für alle Einträge statt einer pro Zeile
+  document.getElementById('selectionList').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-code]');
+    if (btn) removeFromSelection(btn.dataset.code);
+  });
+  document.getElementById('searchResults').addEventListener('click', (e) => {
+    const item = e.target.closest('.result-item');
+    if (!item) return;
+    const code = item.dataset.code;
+    if (State.selection.includes(code)) removeFromSelection(code);
+    else addToSelection(code);
+  });
 
   // Kategorien: Alle / Keine
   document.getElementById('btnAllCategories').addEventListener('click', () => {
@@ -1605,8 +1666,7 @@ function setupListOpening() {
       else meta.push(`${l.count} Pflanze${l.count !== 1 ? 'n' : ''}`);
       if (l.updatedAt) meta.push('Stand: ' + formatDateTime(l.updatedAt));
       const desc = l.description ? `<div class="lo-desc">${escapeHtml(l.description)}</div>` : '';
-      const delBtn = l.id === 'ki' ? '' :
-        `<button type="button" class="lo-delete" data-action="delete" data-id="${escapeHtml(l.id)}" title="Liste löschen" aria-label="Liste löschen"><svg class="icon"><use href="#i-trash"></use></svg></button>`;
+      const delBtn = `<button type="button" class="lo-delete" data-action="delete" data-id="${escapeHtml(l.id)}" title="Liste löschen" aria-label="Liste löschen"><svg class="icon"><use href="#i-trash"></use></svg></button>`;
       return `
         <div class="list-open-row${active ? ' active' : ''}" data-id="${escapeHtml(l.id)}">
           <div class="lo-info">
@@ -1659,10 +1719,6 @@ function setupListOpening() {
       close();
       if (State.openListEdit) State.openListEdit(id);
     } else if (action === 'delete') {
-      if (id === 'ki') {
-        setStatus('Die Standardliste kann nicht gelöscht werden.', 'err');
-        return;
-      }
       if (!confirm(`Liste „${label}“ wirklich löschen?`)) return;
       setStatus('Wird gelöscht …');
       fetch('/api/lists/delete', {

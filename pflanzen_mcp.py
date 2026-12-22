@@ -812,6 +812,8 @@ class PflanzenService:
             lst.setdefault("mode", "manual")
             return lst
         if list_id == DEFAULT_LIST_ID or create:
+            if list_id == DEFAULT_LIST_ID:
+                state["default_list_deleted"] = False
             ts = now_iso()
             lst = {
                 "id": list_id,
@@ -850,13 +852,14 @@ class PflanzenService:
     def _all_lists(self, state: Dict[str, Any]) -> List[Dict[str, Any]]:
         lists = state.get("lists") or {}
         result: List[Dict[str, Any]] = []
-        if DEFAULT_LIST_ID not in lists:
+        if DEFAULT_LIST_ID not in lists and not state.get("default_list_deleted"):
             legacy = self.list_mirror.load() if self.list_file.is_file() else {"items": [], "updatedAt": None}
-            result.append({
-                "id": DEFAULT_LIST_ID, "name": "Standardliste", "description": "",
-                "mode": "manual",
-                "count": len(legacy["items"]), "updatedAt": legacy.get("updatedAt"),
-            })
+            if legacy.get("items") or not lists:
+                result.append({
+                    "id": DEFAULT_LIST_ID, "name": "Standardliste", "description": "",
+                    "mode": "manual",
+                    "count": len(legacy["items"]), "updatedAt": legacy.get("updatedAt"),
+                })
         for list_id in sorted(lists, key=lambda x: (x != DEFAULT_LIST_ID, x)):
             lst = lists[list_id]
             if isinstance(lst, dict):
@@ -1384,6 +1387,8 @@ class PflanzenService:
                     f"Liste '{name}' existiert bereits. Zum Überschreiben overwrite=true setzen."
                 )
             ts = now_iso()
+            if list_id == DEFAULT_LIST_ID:
+                state["default_list_deleted"] = False
             if isinstance(existing, dict):
                 lst = existing
                 lst["name"] = name
@@ -1434,8 +1439,6 @@ class PflanzenService:
         list_id = args.get("id")
         if not isinstance(list_id, str) or not list_id:
             raise ValueError("'id' muss eine Listen-ID sein.")
-        if list_id == DEFAULT_LIST_ID:
-            raise ValueError("Die Standardliste 'ki' kann nicht gelöscht werden.")
         if args.get("confirm") is not True:
             raise ValueError("Zum Löschen muss 'confirm' auf true gesetzt werden.")
 
@@ -1444,6 +1447,11 @@ class PflanzenService:
             if list_id not in lists:
                 raise ValueError(f"Liste '{list_id}' nicht gefunden.")
             del lists[list_id]
+            if list_id == DEFAULT_LIST_ID:
+                # Spiegel leeren und merken, dass die Standardliste bewusst
+                # gelöscht wurde (sonst taucht sie aus der Altdatei wieder auf).
+                state["default_list_deleted"] = True
+                self.list_mirror.save([], updated_at=now_iso())
             return {"deleted": True, "id": list_id}
         return self.store.update(apply)
 
@@ -2543,7 +2551,7 @@ def list_tools() -> Dict[str, Any]:
             },
             {
                 "name": "pflanzen_list_delete",
-                "description": "Löscht eine eigene Liste (nicht 'ki'). Nur mit confirm=true.",
+                "description": "Löscht eine Liste (auch die Standardliste 'ki'). Nur mit confirm=true.",
                 "annotations": {"readOnlyHint": False, "destructiveHint": True},
                 "inputSchema": {
                     "type": "object",
@@ -3342,6 +3350,17 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
 
+    def _maybe_gzip_body(self, body: bytes, content_type: str) -> tuple[bytes, Dict[str, str]]:
+        """Komprimiert dynamische Antworten (z.B. shared_state.json) bei Bedarf."""
+        extra = {"Vary": "Accept-Encoding"}
+        accept_encoding = (self.headers.get("Accept-Encoding") or "").lower()
+        compressible = content_type.startswith(
+            ("application/json", "text/", "application/javascript", "image/svg"))
+        if "gzip" in accept_encoding and compressible and len(body) > 0:
+            extra["Content-Encoding"] = "gzip"
+            return gzip.compress(body, compresslevel=6), extra
+        return body, extra
+
     def _serve_static(self, head_only: bool = False) -> None:
         static_dir = self.mcp_server.static_dir
         if static_dir is None:
@@ -3364,15 +3383,26 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
         # Dynamische gemeinsame Dateien
         if rel == "data/shared_state.json":
             state_file = self.mcp_server.state_file
+            etag = None
             if state_file is not None and state_file.is_file():
                 try:
+                    st = state_file.stat()
+                    etag = '"' + format(st.st_mtime_ns, "x") + "-" + format(st.st_size, "x") + '"'
                     body = state_file.read_bytes()
                 except OSError:
                     body = b"{}"
             else:
                 body = json.dumps(SharedStore.empty_state(), ensure_ascii=False).encode("utf-8")
-            self._send_bytes(HTTPStatus.OK, body, "application/json; charset=utf-8",
-                             cache="no-store", head_only=head_only)
+            ctype = "application/json; charset=utf-8"
+            if etag and (self.headers.get("If-None-Match") or "").strip() == etag:
+                self._send_bytes(HTTPStatus.NOT_MODIFIED, b"", "", cache="no-cache",
+                                 head_only=head_only, extra_headers={"ETag": etag, "Vary": "Accept-Encoding"})
+                return
+            body, extra = self._maybe_gzip_body(body, ctype)
+            if etag:
+                extra["ETag"] = etag
+            self._send_bytes(HTTPStatus.OK, body, ctype,
+                             cache="no-cache", head_only=head_only, extra_headers=extra)
             return
         if rel == "data/ki_liste.json":
             list_file = self.mcp_server.list_file
@@ -3380,12 +3410,21 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
                 self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8", head_only=head_only)
                 return
             try:
+                st = list_file.stat()
+                etag = '"' + format(st.st_mtime_ns, "x") + "-" + format(st.st_size, "x") + '"'
                 body = list_file.read_bytes()
             except OSError:
                 self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, b"Error", "text/plain; charset=utf-8", head_only=head_only)
                 return
-            self._send_bytes(HTTPStatus.OK, body, "application/json; charset=utf-8",
-                             cache="no-store", head_only=head_only)
+            ctype = "application/json; charset=utf-8"
+            if (self.headers.get("If-None-Match") or "").strip() == etag:
+                self._send_bytes(HTTPStatus.NOT_MODIFIED, b"", "", cache="no-cache",
+                                 head_only=head_only, extra_headers={"ETag": etag, "Vary": "Accept-Encoding"})
+                return
+            body, extra = self._maybe_gzip_body(body, ctype)
+            extra["ETag"] = etag
+            self._send_bytes(HTTPStatus.OK, body, ctype,
+                             cache="no-cache", head_only=head_only, extra_headers=extra)
             return
 
         if rel.startswith("exports/"):
