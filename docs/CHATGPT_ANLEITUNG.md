@@ -162,3 +162,11 @@ ChatGPT nutzt dafür `pflanzen_report_problem` (`kind="feature"` für Wünsche,
 `kind="problem"` für Fehler). Die Meldung landet bei der Entwicklung und wird
 automatisch bearbeitet. Alternativ gibt es in der Web-App unten rechts den
 Button **„🐞 Problem / Wunsch melden“**.
+
+**Tabelle manuell bearbeiten (Web-App)**
+In der Ergebnistabelle kann jede Zelle angeklickt und bearbeitet werden. Man kann
+einen Wert ändern, einen Link zur Quelle und eine Seitenzahl hinterlegen, den
+Nachweis-Status setzen („Mit Quelle belegt“, „Manueller Eintrag“, „Unsicher“)
+oder einen manuellen Eintrag wieder entfernen. Farben in der Tabelle:
+grün = mit Quelle belegt, blau = manueller Eintrag, orange = unsicher.
+Alle Änderungen werden als gemeinsame Werte gespeichert.

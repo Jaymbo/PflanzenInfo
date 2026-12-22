@@ -53,6 +53,7 @@
         <p><b>Verlauf:</b> Letzte Auswahlen werden automatisch gespeichert.</p>
         <p><b>Liste laden:</b> Lädt die in der Auswahlbox gewählte gemeinsame Pflanzenliste (verwaltet vom MCP-Server <code>pflanzen_mcp.py</code>, gespeichert in <code>data/shared_state.json</code>) in die Auswahl. Die bisherige Auswahl wird ersetzt.</p>
         <p><b>Kategorien ausblenden:</b> Über das Papierkorb-Symbol lassen sich nicht benötigte Kategorien dauerhaft ausblenden. Mit „Einblenden“ holt man sie zurück.</p>
+        <p><b>Tabelle bearbeiten:</b> Zelle anklicken, um Werte manuell zu ändern, Quellenlinks/Seiten hinzuzufügen oder Einträge zu entfernen. Farben: grün = mit Quelle belegt, blau = manueller Eintrag, orange = unsicher.</p>
         <p><b>Problem / Wunsch:</b> Unten rechts kannst du Fehler oder neue Funktionswünsche melden.</p>
       </div>
     </details>
@@ -236,6 +237,50 @@
       <button id="btnPlantSubmit" type="button" class="primary">Hinzufügen</button>
     </div>
     <div id="plantStatus" class="problem-status"></div>
+  </div>
+</div>
+
+<!-- Zelle bearbeiten -->
+<div id="cellEditModal" class="problem-modal" hidden>
+  <div class="problem-modal-card plant-modal-card" role="dialog" aria-modal="true" aria-labelledby="cellEditTitle">
+    <button id="btnCellEditClose" class="problem-close" type="button" aria-label="Schließen"><svg class="icon"><use href="#i-close"></use></svg></button>
+    <h3 id="cellEditTitle">Eintrag bearbeiten</h3>
+    <p class="problem-hint" id="cellEditSubtitle"></p>
+    <label class="field-label" for="cellEditValue">Wert</label>
+    <textarea id="cellEditValue" rows="3" maxlength="4000" placeholder="Wert …"></textarea>
+    <div class="modal-grid">
+      <div>
+        <label class="field-label" for="cellEditEvidence">Nachweis / Vertrauen</label>
+        <select id="cellEditEvidence" class="problem-kind">
+          <option value="source">Mit Quelle belegt</option>
+          <option value="manual">Manueller Eintrag</option>
+          <option value="uncertain">Unsicher</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label" for="cellEditPage">Seite (optional)</label>
+        <input id="cellEditPage" class="modal-input" type="text" maxlength="50" placeholder="z. B. 12">
+      </div>
+      <div class="full">
+        <label class="field-label" for="cellEditUrl">Link zur Quelle (optional)</label>
+        <input id="cellEditUrl" class="modal-input" type="url" maxlength="1000" placeholder="https://… oder data/…pdf">
+      </div>
+      <div class="full">
+        <label class="field-label" for="cellEditSource">Quelle / Zitat (optional)</label>
+        <input id="cellEditSource" class="modal-input" type="text" maxlength="500" placeholder="z. B. Rote Liste AT 2017, PDF S. 12">
+      </div>
+      <div class="full">
+        <label class="field-label" for="cellEditNote">Hinweis (optional)</label>
+        <input id="cellEditNote" class="modal-input" type="text" maxlength="500" placeholder="z. B. manuell aus Gespräch ergänzt">
+      </div>
+    </div>
+    <div class="problem-actions">
+      <button id="btnCellEditRemove" type="button" class="danger-btn" style="display:none">Eintrag entfernen</button>
+      <span style="flex:1"></span>
+      <button id="btnCellEditCancel" type="button">Abbrechen</button>
+      <button id="btnCellEditSave" type="button" class="primary">Speichern</button>
+    </div>
+    <div id="cellEditStatus" class="problem-status"></div>
   </div>
 </div>
 

@@ -658,8 +658,16 @@ function renderTable() {
       if (href && /^(https?:\/\/|\/|data\/)/i.test(href)) {
         display = `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${display}</a>`;
       }
+      let evidence = '';
+      if (meta) {
+        evidence = meta.evidence || ((meta.url || meta.source) ? 'source' : 'manual');
+        const evLabel = { source: 'Mit Quelle belegt', manual: 'Manueller Eintrag', uncertain: 'Unsicher' }[evidence] || '';
+        if (evLabel) title += ' · ' + evLabel;
+        if (!meta.url && !meta.source && evidence === 'manual') title += ' · keine Quelle hinterlegt';
+      }
       const isSci = c.key === 'scientificName';
-      return `<td class="${isSci ? 'scientific' : ''}" title="${escapeHtml(title)}">${display}</td>`;
+      const classes = [isSci ? 'scientific' : '', 'editable-cell', evidence ? 'ev-' + evidence : ''].filter(Boolean).join(' ');
+      return `<td class="${classes}" data-code="${escapeHtml(p.code || '')}" data-edv="${escapeHtml(p.edvCode || '')}" data-cat="${escapeHtml(c.key)}" title="${escapeHtml(title)}">${display}</td>`;
     }).join('');
     return `<tr>${cells}</tr>`;
   }).join('');
@@ -668,6 +676,13 @@ function renderTable() {
 
   // Quelle-Legende aktualisieren
   renderSourceLegend();
+}
+
+function unwrapPlantValue(raw) {
+  if (raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'value')) {
+    return raw.value;
+  }
+  return raw;
 }
 
 function getPlantValue(plant, key) {
@@ -688,18 +703,14 @@ function getPlantValue(plant, key) {
     return '—';
   }
   if (key === 'roteListeAT') {
-    return plant.roteListeAT || '—';
+    return unwrapPlantValue(plant.roteListeAT) || '—';
   }
   // Rote Liste Bundesländer
   if (key.startsWith('roteListe') && key !== 'roteListeAT') {
-    return plant[key] || '—';
+    return unwrapPlantValue(plant[key]) || '—';
   }
   // Direkter Wert (ggf. Objekt {value, source, url, page, note})
-  const raw = plant[key];
-  if (raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'value')) {
-    return raw.value;
-  }
-  return raw;
+  return unwrapPlantValue(plant[key]);
 }
 
 function getPlantValueMeta(plant, key) {
@@ -1196,6 +1207,9 @@ function setupEventListeners() {
   // Neue Pflanze hinzufügen
   setupPlantAdding();
 
+  // Tabellenzellen bearbeiten
+  setupCellEditing();
+
   // Tastaturkürzel
   document.addEventListener('keydown', (e) => {
     // Strg+C im Tabellenbereich: Tabelle kopieren (wenn nichts selektiert)
@@ -1408,6 +1422,145 @@ function setupPlantAdding() {
       })
       .finally(() => { submitBtn.disabled = false; });
   });
+}
+
+// ===== TABELLENZELLEN BEARBEITEN =====
+function setupCellEditing() {
+  const modal = document.getElementById('cellEditModal');
+  if (!modal) return;
+  const title = document.getElementById('cellEditTitle');
+  const subtitle = document.getElementById('cellEditSubtitle');
+  const valueEl = document.getElementById('cellEditValue');
+  const evidenceEl = document.getElementById('cellEditEvidence');
+  const pageEl = document.getElementById('cellEditPage');
+  const urlEl = document.getElementById('cellEditUrl');
+  const sourceEl = document.getElementById('cellEditSource');
+  const noteEl = document.getElementById('cellEditNote');
+  const status = document.getElementById('cellEditStatus');
+  const saveBtn = document.getElementById('btnCellEditSave');
+  const removeBtn = document.getElementById('btnCellEditRemove');
+  const cancelBtn = document.getElementById('btnCellEditCancel');
+  const closeBtn = document.getElementById('btnCellEditClose');
+  let current = null;
+
+  const close = () => { modal.hidden = true; current = null; };
+
+  const open = (code, edvCode, catKey) => {
+    const plant = State.plants.find(p => (edvCode && String(p.edvCode) === String(edvCode)) || p.code === code);
+    const cat = getCatDef(catKey);
+    if (!plant || !cat) return;
+    current = { plant, catKey };
+    const meta = getPlantValueMeta(plant, catKey);
+    const val = getPlantValue(plant, catKey);
+    title.textContent = 'Eintrag bearbeiten: ' + cat.label;
+    subtitle.textContent = `${plant.scientificName}${plant.code ? ' (' + plant.code + ')' : ''} · ${cat.group || ''}`;
+    valueEl.value = (val === null || val === undefined || val === '—') ? '' : String(val);
+    evidenceEl.value = (meta && meta.evidence) || ((meta && (meta.url || meta.source)) ? 'source' : 'manual');
+    pageEl.value = (meta && meta.page) ? String(meta.page) : '';
+    urlEl.value = (meta && meta.url) ? String(meta.url) : '';
+    sourceEl.value = (meta && meta.source) ? String(meta.source) : '';
+    noteEl.value = (meta && meta.note) ? String(meta.note) : '';
+    if (removeBtn) removeBtn.style.display = meta ? '' : 'none';
+    status.textContent = '';
+    status.className = 'problem-status';
+    modal.hidden = false;
+    valueEl.focus();
+  };
+
+  const tableContainer = document.getElementById('tableContainer');
+  if (tableContainer) {
+    tableContainer.addEventListener('click', (e) => {
+      if (e.target.closest('a')) return;
+      const td = e.target.closest('td.editable-cell');
+      if (!td) return;
+      open(td.dataset.code || '', td.dataset.edv || '', td.dataset.cat || '');
+    });
+  }
+
+  cancelBtn.addEventListener('click', close);
+  if (closeBtn) closeBtn.addEventListener('click', close);
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !modal.hidden) close();
+  });
+
+  const refreshAfterChange = () => loadSharedState().then(() => {
+    updatePlantCount();
+    renderSelection();
+    renderTable();
+    renderSearchResults(document.getElementById('searchInput')?.value || '');
+  });
+
+  saveBtn.addEventListener('click', () => {
+    if (!current) return;
+    const payload = {
+      plant: { code: current.plant.code, edvCode: current.plant.edvCode },
+      category: current.catKey,
+      value: valueEl.value,
+      evidence: evidenceEl.value,
+      page: pageEl.value.trim(),
+      url: urlEl.value.trim(),
+      source: sourceEl.value.trim(),
+      note: noteEl.value.trim(),
+    };
+    saveBtn.disabled = true;
+    status.textContent = 'Wird gespeichert …';
+    status.className = 'problem-status';
+    fetch('/api/values', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+      .then(r => r.json().catch(() => ({})).then(data => ({ ok: r.ok, data })))
+      .then(({ ok, data }) => {
+        if (!ok || !data.ok) throw new Error(data.error || 'Speichern fehlgeschlagen');
+        status.textContent = 'Gespeichert.';
+        status.className = 'problem-status ok';
+        return refreshAfterChange().then(() => setTimeout(close, 700));
+      })
+      .catch(err => {
+        status.textContent = 'Fehler: ' + err.message;
+        status.className = 'problem-status err';
+      })
+      .finally(() => { saveBtn.disabled = false; });
+  });
+
+  if (removeBtn) {
+    removeBtn.addEventListener('click', () => {
+      if (!current) return;
+      removeBtn.disabled = true;
+      status.textContent = 'Wird entfernt …';
+      status.className = 'problem-status';
+      fetch('/api/values', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          plant: { code: current.plant.code, edvCode: current.plant.edvCode },
+          category: current.catKey,
+          remove: true,
+        }),
+      })
+        .then(r => r.json().catch(() => ({})).then(data => ({ ok: r.ok, data })))
+        .then(({ ok, data }) => {
+          if (!ok || !data.ok) throw new Error(data.error || 'Entfernen fehlgeschlagen');
+          status.textContent = 'Eintrag entfernt.';
+          status.className = 'problem-status ok';
+          // Basiswerte neu laden, damit der ursprüngliche Wert wieder erscheint
+          return loadPlantsAsync().then(() => loadSharedState()).then(() => {
+            updatePlantCount();
+            renderSelection();
+            renderTable();
+            renderSearchResults(document.getElementById('searchInput')?.value || '');
+            setTimeout(close, 700);
+          });
+        })
+        .catch(err => {
+          status.textContent = 'Fehler: ' + err.message;
+          status.className = 'problem-status err';
+        })
+        .finally(() => { removeBtn.disabled = false; });
+    });
+  }
 }
 
 // ===== PROBLEMMELDUNG =====

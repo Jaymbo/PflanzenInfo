@@ -1397,7 +1397,7 @@ class PflanzenService:
         if isinstance(raw_value, dict) and "value" in raw_value:
             meta.update({k: v for k, v in raw_value.items() if k != "value"})
             raw_value = raw_value.get("value")
-        for field in ("source", "url", "page", "note", "citation"):
+        for field in ("source", "url", "page", "note", "citation", "evidence"):
             if entry.get(field) is not None:
                 meta[field] = entry.get(field)
         value = PflanzenService._clean_value(raw_value)
@@ -1406,6 +1406,8 @@ class PflanzenService:
         clean_meta: Dict[str, Any] = {"value": value}
         for field, val in meta.items():
             if val is None or val == "":
+                continue
+            if field == "evidence" and str(val).strip() not in ("source", "manual", "uncertain"):
                 continue
             if isinstance(val, (int, float, bool)):
                 clean_meta[field] = val
@@ -1496,6 +1498,34 @@ class PflanzenService:
                 "ambiguous": ambiguous,
                 "total_values": len(mapping),
             }
+        return self.store.update(apply)
+
+    def tool_delete_value(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        category = args.get("category")
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError("'category' muss ein Kategorie-Schlüssel sein.")
+        category = category.strip()
+        identifier = args.get("identifier")
+        if not isinstance(identifier, str) or not identifier.strip():
+            raise ValueError("'identifier' muss ein Code/EDV-Code/Name sein.")
+        db = self.db
+        plant = db.find_by_identifier(identifier)
+        if plant is None:
+            res = db.resolve_name(identifier)
+            if res.get("status") == "matched":
+                plant = db.find_by_identifier(str(res.get("edvCode") or "")) \
+                    or db.find_by_identifier(str(res.get("code") or ""))
+        if plant is None:
+            raise ValueError(f"Pflanze '{identifier}' nicht gefunden.")
+        pkey = plant_key(plant)
+
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            mapping = (state.get("values") or {}).get(category)
+            deleted = False
+            if isinstance(mapping, dict) and pkey in mapping:
+                del mapping[pkey]
+                deleted = True
+            return {"deleted": deleted, "category": category, "plant": pkey}
         return self.store.update(apply)
 
     def tool_get_values(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -2775,6 +2805,40 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
             return None
         return payload
 
+    def _handle_set_value(self) -> None:
+        payload = self._read_json_body()
+        if payload is None:
+            return
+        service = self.mcp_server.mcp_handler.service
+        category = payload.get("category")
+        plant = payload.get("plant") if isinstance(payload.get("plant"), dict) else {}
+        identifier = (payload.get("identifier") or plant.get("edvCode") or plant.get("code")
+                      or payload.get("edvCode") or payload.get("code"))
+        if not isinstance(category, str) or not category.strip():
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "'category' fehlt."})
+            return
+        if not isinstance(identifier, str) or not identifier.strip():
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Pflanze/Bezeichner fehlt."})
+            return
+        try:
+            if payload.get("remove") is True:
+                result = service.tool_delete_value({"category": category, "identifier": identifier})
+                self._send_payload(HTTPStatus.OK, {"ok": True, **result})
+                return
+            entry: Dict[str, Any] = {"identifier": identifier, "value": payload.get("value")}
+            for field in ("url", "source", "page", "note", "citation", "evidence"):
+                if payload.get(field) is not None:
+                    entry[field] = payload.get(field)
+            result = service.tool_set_values({"category": category, "values": [entry]})
+        except ValueError as err:
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(err)})
+            return
+        except Exception as err:
+            print(f"pflanzen_mcp: Wert speichern fehlgeschlagen: {err}", file=sys.stderr, flush=True)
+            self._send_payload(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Interner Fehler."})
+            return
+        self._send_payload(HTTPStatus.OK, {"ok": True, **result})
+
     def _handle_add_plants(self) -> None:
         payload = self._read_json_body()
         if payload is None:
@@ -2867,6 +2931,9 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 (http.server-Namensschema)
         if self._request_path() == "/api/problems":
             self._handle_report_problem()
+            return
+        if self._request_path() == "/api/values":
+            self._handle_set_value()
             return
         if self._request_path() == "/api/plants":
             self._handle_add_plants()

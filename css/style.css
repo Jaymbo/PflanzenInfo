@@ -667,3 +667,12 @@ table.result-table td a:hover { text-decoration-color: currentColor; }
 @media (max-width: 560px) {
   .modal-grid { grid-template-columns: 1fr; }
 }
+
+/* ===== Zellbearbeitung / Nachweis-Farben ===== */
+table.result-table td.editable-cell { cursor: pointer; }
+table.result-table td.editable-cell:hover { outline: 2px solid rgba(67,160,71,.45); outline-offset: -2px; }
+table.result-table td.ev-source { background-color: #e7f5e8 !important; }
+table.result-table td.ev-manual { background-color: #eaf2fc !important; }
+table.result-table td.ev-uncertain { background-color: #fff3e0 !important; }
+.danger-btn { color: var(--danger) !important; border-color: #e3c0c0 !important; }
+.danger-btn:hover { background: var(--danger-soft) !important; }

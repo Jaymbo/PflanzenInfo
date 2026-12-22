@@ -746,6 +746,41 @@ class PflanzenStaticHttpTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(payload["deleted"])
 
+    def test_edit_value_api_with_evidence_and_remove(self):
+        # Manuellen Wert mit Quelle/Seite/Nachweis setzen
+        status, payload = http_post(self.base + "/api/values", {
+            "plant": {"code": "Corave", "edvCode": "264010"},
+            "category": "roteListeAT2022",
+            "value": "EN",
+            "evidence": "source",
+            "url": "https://example.org/rl.pdf",
+            "page": 7,
+            "source": "Rote Liste Test",
+            "note": "manuell geprüft",
+        })
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["set"], 1)
+
+        status, payload = http_post(self.base + "/mcp", call("pflanzen_get", {"identifier": "264010"}, 1))
+        detail = json.loads(payload["result"]["content"][0]["text"])
+        self.assertEqual(detail["roteListeAT2022"]["value"], "EN")
+        self.assertEqual(detail["roteListeAT2022"]["evidence"], "source")
+        self.assertEqual(detail["roteListeAT2022"]["page"], 7)
+
+        # Entfernen -> Basiswert kommt wieder
+        status, payload = http_post(self.base + "/api/values", {
+            "plant": {"code": "Corave", "edvCode": "264010"},
+            "category": "roteListeAT2022",
+            "remove": True,
+        })
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["deleted"])
+        status, payload = http_post(self.base + "/mcp", call("pflanzen_get", {"identifier": "264010"}, 2))
+        detail = json.loads(payload["result"]["content"][0]["text"])
+        self.assertNotEqual(detail.get("roteListeAT2022"), "EN")
+        self.assertFalse(isinstance(detail.get("roteListeAT2022"), dict) and detail["roteListeAT2022"].get("value") == "EN")
+
     def test_add_plant_api(self):
         status, payload = http_post(self.base + "/api/plants", {
             "plants": [{"scientificName": "Frontendus testus", "germanName": "Frontend-Testpflanze"}],
