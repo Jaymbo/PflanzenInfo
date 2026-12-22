@@ -1389,10 +1389,23 @@ class PflanzenService:
                 }
                 lists[list_id] = lst
                 status = "created"
-            lst["items"] = [
-                self._list_item(p, extras.get(self._item_key(self._list_item(p))))
-                for p in plants
-            ] if mode == "manual" else []
+            old_items: Dict[str, Dict[str, Any]] = {}
+            if isinstance(existing, dict):
+                for it in existing.get("items") or []:
+                    if isinstance(it, dict):
+                        old_items[self._item_key(it)] = it
+            new_items: List[Dict[str, Any]] = []
+            if mode == "manual":
+                for p in plants:
+                    key = self._item_key(self._list_item(p))
+                    extra = dict(extras.get(key) or {})
+                    old = old_items.get(key)
+                    if old:
+                        for field in ("biotoptyp", "rawName", "note"):
+                            if not extra.get(field) and old.get(field):
+                                extra[field] = old[field]
+                    new_items.append(self._list_item(p, extra))
+            lst["items"] = new_items
             self._mirror_default(lst)
             return {
                 "status": status,

@@ -877,6 +877,28 @@ class PflanzenStaticHttpTest(unittest.TestCase):
         self.assertEqual(data["count"], 0)
 
 
+    def test_overwrite_list_preserves_biotoptyp(self):
+        status, payload = http_post(self.base + "/api/lists", {
+            "name": "Bio Liste", "id": "bio_liste", "overwrite": True,
+            "items": [
+                {"code": "Picabi", "scientificName": "Picea abies", "biotoptyp": "Biotoptyp 1 Wald"},
+                {"code": "Calvul", "scientificName": "Calluna vulgaris", "biotoptyp": "Biotoptyp 2 Zwergstrauchheide"},
+            ],
+        })
+        self.assertEqual(status, 201, payload)
+        # Überschreiben nur mit Codes (ohne Biotoptyp) -> Biotoptyp bleibt erhalten
+        status, payload = http_post(self.base + "/api/lists", {
+            "name": "Bio Liste", "id": "bio_liste", "overwrite": True,
+            "items": [{"code": "Picabi"}, {"code": "Calvul"}],
+        })
+        self.assertEqual(status, 200, payload)
+        status, _, body = self.get("/api/lists/bio_liste")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        by_code = {it["code"]: it for it in data["items"]}
+        self.assertEqual(by_code["Picabi"].get("biotoptyp"), "Biotoptyp 1 Wald")
+        self.assertEqual(by_code["Calvul"].get("biotoptyp"), "Biotoptyp 2 Zwergstrauchheide")
+
     def test_excel_export_and_profiles_api(self):
         # Liste mit Biotoptypen anlegen
         status, payload = http_post(self.base + "/api/lists", {

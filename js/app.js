@@ -1439,10 +1439,32 @@ function setupListSaving() {
   const overwrite = document.getElementById('saveListOverwrite');
   const status = document.getElementById('saveListStatus');
   const countHint = document.getElementById('saveListCountHint');
+  const matchHint = document.getElementById('saveListMatchHint');
+  const nameList = document.getElementById('saveListNameList');
   const submitBtn = document.getElementById('btnSaveListSubmit');
   const cancelBtn = document.getElementById('btnSaveListCancel');
   const closeBtn = document.getElementById('btnSaveListClose');
   if (!btnSave || !modal || !nameInput || !status || !submitBtn || !cancelBtn) return;
+
+  const findExistingList = (name) => {
+    const q = String(name || '').trim().toLowerCase();
+    if (!q) return null;
+    return (State.lists || []).find(l => l.id !== 'ki' && String(l.name || '').trim().toLowerCase() === q) || null;
+  };
+
+  const updateMatch = () => {
+    const existing = findExistingList(nameInput.value);
+    if (overwrite) overwrite.checked = !!existing;
+    if (existing) {
+      if (descInput && !descInput.value && existing.description) descInput.value = existing.description;
+      if (modeSel && existing.mode) modeSel.value = existing.mode;
+      if (matchHint) matchHint.textContent = `Bestehende Liste „${existing.name}“ wird überschrieben (${existing.count} Pflanzen).`;
+      if (submitBtn) submitBtn.textContent = 'Überschreiben';
+    } else {
+      if (matchHint) matchHint.textContent = nameInput.value.trim() ? 'Neue Liste wird angelegt.' : '';
+      if (submitBtn) submitBtn.textContent = 'Speichern';
+    }
+  };
 
   const open = () => {
     modal.hidden = false;
@@ -1452,6 +1474,13 @@ function setupListSaving() {
     if (descInput) descInput.value = '';
     if (modeSel) modeSel.value = 'manual';
     if (overwrite) overwrite.checked = false;
+    if (nameList) {
+      nameList.innerHTML = (State.lists || [])
+        .filter(l => l.id !== 'ki')
+        .map(l => `<option value="${escapeHtml(l.name)}"></option>`).join('');
+    }
+    if (matchHint) matchHint.textContent = '';
+    if (submitBtn) submitBtn.textContent = 'Speichern';
     if (countHint) {
       countHint.textContent = State.selection.length > 0
         ? `${State.selection.length} ausgewählte Pflanze${State.selection.length !== 1 ? 'n' : ''} werden gespeichert.`
@@ -1459,6 +1488,8 @@ function setupListSaving() {
     }
     nameInput.focus();
   };
+  nameInput.addEventListener('input', updateMatch);
+  nameInput.addEventListener('change', updateMatch);
   const close = () => { modal.hidden = true; };
 
   btnSave.addEventListener('click', open);
@@ -1477,9 +1508,14 @@ function setupListSaving() {
       nameInput.focus();
       return;
     }
-    const items = getSelectedPlants().map(p => ({
-      code: p.code, edvCode: p.edvCode, scientificName: p.scientificName, germanName: p.germanName,
-    }));
+    const items = getSelectedPlants().map(p => {
+      const item = {
+        code: p.code, edvCode: p.edvCode, scientificName: p.scientificName, germanName: p.germanName,
+      };
+      const bio = getBiotoptyp(p);
+      if (bio) item.biotoptyp = bio;
+      return item;
+    });
     const payload = {
       name,
       description: descInput ? descInput.value.trim() : '',

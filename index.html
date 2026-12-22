@@ -243,7 +243,9 @@
     <h3 id="saveListTitle">Liste speichern</h3>
     <p class="problem-hint" id="saveListCountHint">Aktuelle Auswahl als Liste speichern.</p>
     <label class="field-label" for="saveListName">Listenname</label>
-    <input id="saveListName" class="modal-input" type="text" maxlength="120" placeholder="z. B. Garten, Projekt Renaturierung …" autocomplete="off">
+    <input id="saveListName" class="modal-input" type="text" maxlength="120" placeholder="z. B. Garten, Projekt Renaturierung …" list="saveListNameList" autocomplete="off">
+    <datalist id="saveListNameList"></datalist>
+    <div id="saveListMatchHint" class="profile-info"></div>
     <label class="field-label" for="saveListDescription">Beschreibung (optional)</label>
     <input id="saveListDescription" class="modal-input" type="text" maxlength="500" placeholder="Kurze Beschreibung …" autocomplete="off">
     <label class="field-label" for="saveListMode">Inhalt der Liste</label>
