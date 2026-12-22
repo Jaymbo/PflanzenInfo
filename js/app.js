@@ -32,6 +32,9 @@ const State = {
   profiles: {},         // Gespeicherte Kategorie-Profile
   sharedState: null,    // Gemeinsamer Server-Zustand (Pflanzen, Kategorien, Werte, Listen)
   lists: [],            // Verfügbare Listen [{id, name, count, updatedAt}]
+  activeListId: null,   // Zuletzt geladene Liste
+  listBiotopMap: {},    // Biotoptyp je Listeneintrag (edv:… / code:…)
+  listEdit: { listId: null, items: [], replaceIndex: null },
 };
 
 // Basis-Kategorien (vor dem Einmischen benutzerdefinierter Kategorien)
@@ -41,9 +44,9 @@ const CATEGORIES_BASE_KEYS = new Set(CATEGORIES.map(c => c.key));
 function init() {
   // Datenbank und gemeinsamen Zustand parallel laden (schnellerer Start)
   Promise.all([loadPlantsAsync(), fetchSharedState()]).then(([, sharedState]) => {
+    State.profiles = loadProfiles();
     applySharedState(sharedState);
     applyStoredImports();
-    State.profiles = loadProfiles();
     State.history = loadHistory();
 
     // Kategorien initialisieren
@@ -233,6 +236,24 @@ function applySharedState(state) {
         if (plant) plant[catKey] = val;
       }
     }
+  }
+
+  // Gemeinsame Spaltenprofile (z.B. Tirol, Vorarlberg) einmischen
+  if (st.profiles && typeof st.profiles === 'object') {
+    for (const [pid, prof] of Object.entries(st.profiles)) {
+      if (!prof || typeof prof !== 'object') continue;
+      const pname = prof.name || pid;
+      const cols = Array.isArray(prof.columns) ? prof.columns : (Array.isArray(prof.enabled) ? prof.enabled : []);
+      State.profiles[pname] = {
+        enabled: cols,
+        order: Array.isArray(prof.order) && prof.order.length ? prof.order : cols,
+        labels: prof.labels || {},
+        description: prof.description || '',
+        sharedId: prof.id || pid,
+        saved: prof.updatedAt || null,
+      };
+    }
+    if (typeof updateProfileDatalist === 'function') updateProfileDatalist();
   }
 
   // Listen für die Auswahlbox
@@ -685,8 +706,20 @@ function unwrapPlantValue(raw) {
   return raw;
 }
 
+function getBiotoptyp(plant) {
+  if (!plant) return '';
+  if (plant.edvCode) {
+    const v = State.listBiotopMap['edv:' + String(plant.edvCode)];
+    if (v) return v;
+  }
+  return State.listBiotopMap['code:' + String(plant.code || '').toLowerCase()] || '';
+}
+
 function getPlantValue(plant, key) {
   // Spezialfälle
+  if (key === 'biotoptyp') {
+    return getBiotoptyp(plant) || '—';
+  }
   if (key === 'schutzStatusBL') {
     return formatSchutzStatusTable(plant.schutzStatus);
   }
@@ -803,14 +836,35 @@ function saveProfile(name) {
     alert('Bitte Profilnamen eingeben.');
     return;
   }
+  name = name.trim();
+  const enabledOrdered = State.categoryOrder.filter(k => State.enabledCategories.has(k));
+  const labels = {};
+  enabledOrdered.forEach(k => {
+    const def = getCatDef(k);
+    if (def) labels[k] = def.label;
+  });
   State.profiles[name] = {
-    enabled: [...State.enabledCategories],
+    enabled: enabledOrdered,
     order: [...State.categoryOrder],
+    labels,
     saved: new Date().toISOString()
   };
   saveProfiles();
   updateProfileDatalist();
-  document.getElementById('profileInfo').textContent = `Profil "${name}" gespeichert (${State.enabledCategories.size} Kategorien).`;
+  document.getElementById('profileInfo').textContent = `Profil "${name}" gespeichert (${enabledOrdered.length} Kategorien).`;
+  fetch('/api/profiles', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, columns: enabledOrdered, order: State.categoryOrder, labels }),
+  })
+    .then(r => r.json().catch(() => ({})).then(data => ({ ok: r.ok, data })))
+    .then(({ ok, data }) => {
+      if (!ok || !data.ok) throw new Error(data.error || 'Speichern fehlgeschlagen');
+      return loadSharedState();
+    })
+    .catch(err => {
+      document.getElementById('profileInfo').textContent = `Profil "${name}" nur lokal gespeichert (Server: ${err.message}).`;
+    });
 }
 
 function loadProfile(name) {
@@ -819,20 +873,33 @@ function loadProfile(name) {
     return;
   }
   const prof = State.profiles[name];
-  State.enabledCategories = new Set(prof.enabled);
-  State.categoryOrder = [...prof.order];
+  const cols = Array.isArray(prof.columns) ? prof.columns : (Array.isArray(prof.enabled) ? prof.enabled : []);
+  State.enabledCategories = new Set(cols);
+  const order = Array.isArray(prof.order) && prof.order.length ? prof.order : cols;
+  State.categoryOrder = [...order];
+  CATEGORIES.forEach(c => {
+    if (!State.categoryOrder.includes(c.key)) State.categoryOrder.push(c.key);
+  });
   saveCategoryState();
   renderCategoryList();
   renderTable();
-  document.getElementById('profileInfo').textContent = `Profil "${name}" geladen (${prof.enabled.length} Kategorien).`;
+  document.getElementById('profileInfo').textContent = `Profil "${name}" geladen (${cols.length} Kategorien).`;
 }
 
 function deleteProfile(name) {
   if (!name || !State.profiles[name]) return;
   if (!confirm(`Profil "${name}" wirklich löschen?`)) return;
+  const sharedId = State.profiles[name].sharedId || name;
   delete State.profiles[name];
   saveProfiles();
   updateProfileDatalist();
+  fetch('/api/profiles/delete', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: sharedId }),
+  })
+    .catch(() => {})
+    .finally(() => loadSharedState().catch(() => {}));
   document.getElementById('profileInfo').textContent = `Profil "${name}" gelöscht.`;
 }
 
@@ -954,6 +1021,46 @@ function exportCSV() {
   URL.revokeObjectURL(url);
 }
 
+// ===== EXCEL EXPORT =====
+function exportExcel() {
+  const plants = getSelectedPlants();
+  const cats = getEnabledOrderedCategories();
+  if (plants.length === 0) {
+    alert('Keine Daten zum Exportieren.');
+    return;
+  }
+  const labels = {};
+  cats.forEach(c => { labels[c.key] = c.label; });
+  const payload = {
+    codes: plants.map(p => p.edvCode || p.code),
+    columns: cats.map(c => c.key),
+    column_labels: labels,
+    filename: `pflanzen_tabelle_${new Date().toISOString().slice(0, 10)}.xlsx`,
+  };
+  if (State.activeListId) payload.list = State.activeListId;
+  fetch('/api/export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+    .then(async r => {
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw new Error(d.error || 'Export fehlgeschlagen');
+      }
+      return r.blob();
+    })
+    .then(blob => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = payload.filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    })
+    .catch(err => alert('Excel-Export fehlgeschlagen: ' + err.message));
+}
+
 // ===== IMPORT / EXPORT DATENBANK =====
 function exportDatabase() {
   const blob = new Blob([JSON.stringify(State.plants, null, 2)], { type: 'application/json' });
@@ -1026,7 +1133,7 @@ function plantMergeKey(p) {
  * (bzw. für die Standardliste 'ki' fallback auf data/ki_liste.json)
  * und übernimmt die Pflanzen als Auswahl.
  */
-function loadKiList() {
+function loadKiList(silent) {
   const select = document.getElementById('listSelect');
   const listId = select && select.value ? select.value : 'ki';
 
@@ -1059,6 +1166,13 @@ function loadKiList() {
     })
     .then(data => {
       const rawItems = data.items;
+      State.activeListId = listId;
+      State.listBiotopMap = {};
+      for (const item of rawItems) {
+        if (!item || !item.biotoptyp) continue;
+        if (item.edvCode) State.listBiotopMap['edv:' + String(item.edvCode)] = item.biotoptyp;
+        if (item.code) State.listBiotopMap['code:' + String(item.code).toLowerCase()] = item.biotoptyp;
+      }
       const byEdv = new Map();
       const byCode = new Map();
       for (const p of State.plants) {
@@ -1093,7 +1207,7 @@ function loadKiList() {
       if (missing.length > 0) {
         msg += `\nNicht gefunden (${missing.length}): ${missing.slice(0, 10).join(', ')}`;
       }
-      alert(msg);
+      if (!silent) alert(msg);
     })
     .catch(err => {
       if (err.noFile) {
@@ -1174,6 +1288,10 @@ function setupEventListeners() {
   // CSV Export
   document.getElementById('btnExportCsv').addEventListener('click', exportCSV);
 
+  // Excel Export
+  const btnExcel = document.getElementById('btnExportExcel');
+  if (btnExcel) btnExcel.addEventListener('click', exportExcel);
+
   // Profile
   document.getElementById('btnSaveProfile').addEventListener('click', () => {
     saveProfile(document.getElementById('profileName').value);
@@ -1203,6 +1321,9 @@ function setupEventListeners() {
 
   // Liste speichern / löschen
   setupListSaving();
+
+  // Liste prüfen / bearbeiten
+  setupListEditing();
 
   // Neue Pflanze hinzufügen
   setupPlantAdding();
@@ -1421,6 +1542,205 @@ function setupPlantAdding() {
         status.className = 'problem-status err';
       })
       .finally(() => { submitBtn.disabled = false; });
+  });
+}
+
+// ===== LISTE PRÜFEN / BEARBEITEN =====
+function setupListEditing() {
+  const modal = document.getElementById('listEditModal');
+  if (!modal) return;
+  const itemsEl = document.getElementById('listEditItems');
+  const statusEl = document.getElementById('listEditStatus');
+  const hintEl = document.getElementById('listEditHint');
+  const searchEl = document.getElementById('listEditSearch');
+  const biotopEl = document.getElementById('listEditBiotop');
+  const resultsEl = document.getElementById('listEditSearchResults');
+  const closeBtn = document.getElementById('btnListEditClose');
+  const openBtn = document.getElementById('btnEditList');
+  if (!itemsEl || !statusEl || !searchEl || !resultsEl) return;
+
+  const setStatus = (msg, cls) => {
+    statusEl.textContent = msg || '';
+    statusEl.className = 'problem-status' + (cls ? ' ' + cls : '');
+  };
+  const close = () => { modal.hidden = true; State.listEdit.replaceIndex = null; resultsEl.innerHTML = ''; };
+
+  const refreshMain = () => {
+    const id = State.listEdit.listId;
+    return loadSharedState()
+      .then(() => {
+        if (State.activeListId === id) {
+          const sel = document.getElementById('listSelect');
+          if (sel) sel.value = id;
+          return loadKiList(true);
+        }
+      })
+      .catch(() => {});
+  };
+
+  const postItem = (payload) => fetch(`/api/lists/${encodeURIComponent(State.listEdit.listId)}/items`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+    .then(r => r.json().catch(() => ({})).then(data => ({ ok: r.ok, data })))
+    .then(({ ok, data }) => {
+      if (!ok || !data.ok) throw new Error(data.error || 'Änderung fehlgeschlagen');
+      return data;
+    });
+
+  const renderItems = () => {
+    const items = State.listEdit.items || [];
+    if (items.length === 0) {
+      itemsEl.innerHTML = '<div class="empty-hint">Diese Liste ist leer. Suche oben nach Pflanzen, um sie hinzuzufügen.</div>';
+      return;
+    }
+    const groups = new Map();
+    items.forEach((it, idx) => {
+      const b = it.biotoptyp || 'Ohne Biotoptyp';
+      if (!groups.has(b)) groups.set(b, []);
+      groups.get(b).push({ it, idx });
+    });
+    const html = [];
+    for (const [b, rows] of groups.entries()) {
+      html.push(`<div class="list-edit-group-title">${escapeHtml(b)} (${rows.length})</div>`);
+      for (const { it, idx } of rows) {
+        const raw = it.rawName && it.rawName !== it.scientificName
+          ? `<span class="raw">Notiz: ${escapeHtml(it.rawName)}</span>` : '';
+        html.push(`
+          <div class="list-edit-row${State.listEdit.replaceIndex === idx ? ' replacing' : ''}" data-index="${idx}">
+            <div>
+              ${raw}
+              <span class="sci">${escapeHtml(it.scientificName || '?')}</span>
+              <span class="ger">${escapeHtml(it.germanName || '')}${it.code ? ' · ' + escapeHtml(it.code) : ''}</span>
+            </div>
+            <input type="text" class="edit-biotop" value="${escapeHtml(it.biotoptyp || '')}" placeholder="Biotoptyp …" title="Biotoptyp">
+            <div class="ger">${it.edvCode ? 'EDV ' + escapeHtml(String(it.edvCode)) : ''}</div>
+            <div class="actions">
+              <button type="button" class="btn-replace" title="Pflanze durch Suchergebnis ersetzen">Ändern</button>
+              <button type="button" class="btn-remove" title="Eintrag entfernen">Entfernen</button>
+            </div>
+          </div>`);
+      }
+    }
+    itemsEl.innerHTML = html.join('');
+  };
+
+  const loadList = () => fetch(`/api/lists/${encodeURIComponent(State.listEdit.listId)}`, { cache: 'no-store' })
+    .then(r => r.json().catch(() => ({})).then(data => ({ ok: r.ok, data })))
+    .then(({ ok, data }) => {
+      if (!ok || !data.ok) throw new Error(data.error || 'Liste konnte nicht geladen werden');
+      State.listEdit.items = data.items || [];
+      const title = document.getElementById('listEditTitle');
+      if (title) title.textContent = `Liste prüfen & bearbeiten: ${data.name || State.listEdit.listId}`;
+      if (hintEl) hintEl.textContent = `${State.listEdit.items.length} Einträge · Änderungen gelten für alle Nutzer.`;
+      renderItems();
+    })
+    .catch(err => setStatus('Fehler: ' + err.message, 'err'));
+
+  const open = () => {
+    const sel = document.getElementById('listSelect');
+    const listId = sel && sel.value ? sel.value : 'ki';
+    State.listEdit = { listId, items: [], replaceIndex: null };
+    searchEl.value = '';
+    biotopEl.value = '';
+    resultsEl.innerHTML = '';
+    setStatus('');
+    modal.hidden = false;
+    loadList();
+    searchEl.focus();
+  };
+
+  if (openBtn) openBtn.addEventListener('click', open);
+  if (closeBtn) closeBtn.addEventListener('click', close);
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.hidden) close(); });
+
+  // Biotoptyp ändern
+  itemsEl.addEventListener('change', (e) => {
+    const input = e.target.closest('.edit-biotop');
+    if (!input) return;
+    const row = input.closest('.list-edit-row');
+    const idx = Number(row?.dataset.index);
+    const item = State.listEdit.items[idx];
+    if (!item) return;
+    setStatus('Speichere Biotoptyp …');
+    postItem({ code: item.code, edvCode: item.edvCode, biotoptyp: input.value.trim() })
+      .then(() => loadList())
+      .then(() => refreshMain())
+      .then(() => setStatus('Biotoptyp gespeichert.', 'ok'))
+      .catch(err => setStatus('Fehler: ' + err.message, 'err'));
+  });
+
+  // Eintrag entfernen / ersetzen
+  itemsEl.addEventListener('click', (e) => {
+    const row = e.target.closest('.list-edit-row');
+    if (!row) return;
+    const idx = Number(row.dataset.index);
+    const item = State.listEdit.items[idx];
+    if (!item) return;
+    if (e.target.closest('.btn-remove')) {
+      setStatus('Entferne Eintrag …');
+      postItem({ code: item.code, edvCode: item.edvCode, remove: true })
+        .then(() => loadList())
+        .then(() => refreshMain())
+        .then(() => setStatus('Eintrag entfernt.', 'ok'))
+        .catch(err => setStatus('Fehler: ' + err.message, 'err'));
+    } else if (e.target.closest('.btn-replace')) {
+      State.listEdit.replaceIndex = idx;
+      renderItems();
+      searchEl.value = '';
+      searchEl.placeholder = `Ersetze „${item.scientificName}“ durch …`;
+      searchEl.focus();
+      resultsEl.innerHTML = '';
+      setStatus(`Wähle ein Suchergebnis, um „${item.scientificName}“ zu ersetzen.`, '');
+    }
+  });
+
+  // Suche: hinzufügen oder ersetzen
+  let searchTimer;
+  const renderResults = () => {
+    const q = searchEl.value.trim();
+    if (!q) { resultsEl.innerHTML = ''; return; }
+    const results = searchPlants(q).slice(0, 8);
+    if (results.length === 0) {
+      resultsEl.innerHTML = '<div class="empty-hint">Keine Treffer. Pflanze ggf. über „Neue Pflanze hinzufügen“ anlegen.</div>';
+      return;
+    }
+    resultsEl.innerHTML = results.map(p => `
+      <button type="button" class="list-edit-result" data-code="${escapeHtml(p.code || '')}" data-edv="${escapeHtml(p.edvCode || '')}">
+        <span><b>${escapeHtml(p.scientificName)}</b> <span class="meta">${escapeHtml(p.germanName || '')}</span></span>
+        <span class="meta">${escapeHtml(p.code || '')}${p.edvCode ? ' · ' + escapeHtml(String(p.edvCode)) : ''}</span>
+      </button>`).join('');
+  };
+  searchEl.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(renderResults, 180);
+  });
+  resultsEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('.list-edit-result');
+    if (!btn) return;
+    const ident = btn.dataset.edv || btn.dataset.code;
+    const replaceIdx = State.listEdit.replaceIndex;
+    let payload;
+    if (replaceIdx !== null && State.listEdit.items[replaceIdx]) {
+      const it = State.listEdit.items[replaceIdx];
+      payload = { code: it.code, edvCode: it.edvCode, new_code: ident };
+    } else {
+      payload = { add: true, identifier: ident, biotoptyp: biotopEl.value.trim() };
+    }
+    setStatus('Speichere …');
+    postItem(payload)
+      .then(() => {
+        State.listEdit.replaceIndex = null;
+        searchEl.value = '';
+        searchEl.placeholder = 'Pflanze suchen (hinzufügen oder Eintrag ersetzen) …';
+        resultsEl.innerHTML = '';
+        return loadList();
+      })
+      .then(() => refreshMain())
+      .then(() => setStatus('Gespeichert.', 'ok'))
+      .catch(err => setStatus('Fehler: ' + err.message, 'err'));
   });
 }
 

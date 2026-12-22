@@ -170,3 +170,35 @@ Nachweis-Status setzen („Mit Quelle belegt“, „Manueller Eintrag“, „Uns
 oder einen manuellen Eintrag wieder entfernen. Farben in der Tabelle:
 grün = mit Quelle belegt, blau = manueller Eintrag, orange = unsicher.
 Alle Änderungen werden als gemeinsame Werte gespeichert.
+
+**Foto / handschriftliche Notizen → Liste → Excel (Biotoptypen)**
+1. Foto des Zettels in ChatGPT hochladen und schreiben:
+```
+Lies die Pflanzenarten von diesem Foto, übersetze die Kürzel in vollständige
+wissenschaftliche Namen und lege eine neue Liste "Axamer Lizum" an. Ordne die
+Arten nach Biotoptyp zu (z. B. "Biotoptyp 1 Wald", "Biotoptyp 2
+Zwergstrauchheide") und melde mir unklare oder nicht gefundene Einträge.
+```
+2. ChatGPT nutzt `pflanzen_add_entries` (jeder Eintrag mit `raw` = Kürzel,
+`name` = wissenschaftlicher Name, `biotoptyp` = Biotoptyp). Unklare Einträge
+werden zurückgemeldet und mit `pflanzen_search` geklärt.
+3. In der Web-App die Liste auswählen, auf **Liste laden** klicken und über das
+Lupen-Symbol neben der Listenauswahl die **Listenprüfung** öffnen: falsche
+Pflanzen ersetzen, Einträge entfernen, Biotoptyp ändern oder Pflanzen
+hinzufügen.
+4. Ein **Spaltenprofil** wählen (z. B. „Tirol“, „Vorarlberg“, „Salzburg“,
+„Kärnten“, „Österreich“) oder Spalten händisch anhaken. Profile lassen sich
+über die Profil-Leiste speichern und sind für alle Nutzer sichtbar
+(`pflanzen_profile_save`, `pflanzen_profile_list`).
+5. Auf **Excel** klicken (oder ChatGPT `pflanzen_export_excel` aufrufen lassen).
+   Hat die Liste Biotoptypen, enthält die Excel-Datei **ein Tabellenblatt pro
+   Biotoptyp**; sonst ein Blatt „Artenliste“. Der Download-Link wird von
+   `pflanzen_export_excel` zurückgegeben.
+
+**Regionen-Kategorien (bereits angelegt)**
+- `ffhArt` – FFH-Art (Anhang IV), fehlend = keine FFH-Art
+- `schutzTirol`, `roteListeTirolNord`, `roteListeTirolOst`
+- `roteListeVbg2016`, `schutzVorarlberg`
+- `schutzSalzburg`, `schutzKaernten`
+Die Werte werden nach und nach aus den Quellen-Dokumenten befüllt
+(`pflanzen_set_values` mit `url`/`page`).

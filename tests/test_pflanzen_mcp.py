@@ -638,6 +638,53 @@ class PflanzenSharedTest(unittest.TestCase):
         self.assertNotIn("citesAnhang", mod.base_category_keys())
 
 
+    def test_add_entries_biotoptyp_update_and_profiles(self):
+        responses = self.run_rpc([
+            call("pflanzen_list_create", {"name": "Feld 1", "id": "feld1"}, 1),
+            call("pflanzen_add_entries", {
+                "list": "feld1", "clear_existing": True,
+                "entries": [
+                    {"raw": "Picea ab.", "name": "Picea abies", "biotoptyp": "Biotoptyp 1 Wald"},
+                    {"raw": "Calluna vulg.", "name": "Calluna vulgaris", "biotoptyp": "Biotoptyp 2 Zwergstrauchheide"},
+                    {"raw": "Foo bar", "name": "Foo bar", "biotoptyp": "Biotoptyp 2 Zwergstrauchheide"},
+                ],
+            }, 2),
+            call("pflanzen_get_list", {"list": "feld1"}, 3),
+            call("pflanzen_update_list_item", {"list": "feld1", "code": "Picabi", "biotoptyp": "Biotoptyp 3 Moor"}, 4),
+            call("pflanzen_update_list_item", {"list": "feld1", "code": "Calluna vulgaris", "new_code": "Corave"}, 5),
+            call("pflanzen_update_list_item", {"list": "feld1", "code": "Corave", "remove": True}, 6),
+            call("pflanzen_profile_save", {"name": "Testprofil", "id": "testprofil",
+                                           "columns": ["scientificName", "germanName"],
+                                           "labels": {"scientificName": "Lateinischer Artname"}}, 7),
+            call("pflanzen_profile_list", {}, 8),
+        ])
+        add = tool_json(responses[2])
+        self.assertEqual(len(add["added"]), 2)
+        self.assertEqual(len(add["not_found"]), 1)
+        self.assertEqual(add["not_found"][0]["raw"], "Foo bar")
+
+        lst = tool_json(responses[3])
+        self.assertEqual(lst["count"], 2)
+        by_code = {it["code"]: it for it in lst["items"]}
+        self.assertEqual(by_code["Picabi"]["biotoptyp"], "Biotoptyp 1 Wald")
+        self.assertEqual(by_code["Picabi"]["rawName"], "Picea ab.")
+        self.assertEqual(by_code["Calvul"]["biotoptyp"], "Biotoptyp 2 Zwergstrauchheide")
+
+        upd = tool_json(responses[4])
+        self.assertEqual(upd["item"]["biotoptyp"], "Biotoptyp 3 Moor")
+        rep = tool_json(responses[5])
+        self.assertEqual(rep["item"]["scientificName"], "Corylus avellana")
+        rem = tool_json(responses[6])
+        self.assertEqual(rem["count"], 1)
+
+        prof = tool_json(responses[7])
+        self.assertTrue(prof["saved"])
+        self.assertEqual(prof["profile"]["labels"]["scientificName"], "Lateinischer Artname")
+        plist = tool_json(responses[8])
+        self.assertEqual(plist["count"], 1)
+        self.assertEqual(plist["profiles"][0]["id"], "testprofil")
+
+
 @unittest.skipUnless(DATA.is_file(), "flora_austriaca_full.json fehlt")
 class PflanzenStaticHttpTest(unittest.TestCase):
     """Statische Web-App + gemeinsame JSON-Dateien über den HTTP-Server."""
@@ -828,6 +875,63 @@ class PflanzenStaticHttpTest(unittest.TestCase):
         status, payload = http_post(self.base + "/mcp", call("pflanzen_get_problems", {}, 3))
         data = json.loads(payload["result"]["content"][0]["text"])
         self.assertEqual(data["count"], 0)
+
+
+    def test_excel_export_and_profiles_api(self):
+        # Liste mit Biotoptypen anlegen
+        status, payload = http_post(self.base + "/api/lists", {
+            "name": "Export Test", "id": "export_test", "overwrite": True,
+            "items": [
+                {"code": "Picabi", "scientificName": "Picea abies", "biotoptyp": "Biotoptyp 1 Wald"},
+                {"code": "Corave", "scientificName": "Corylus avellana", "biotoptyp": "Biotoptyp 1 Wald"},
+                {"code": "Calvul", "scientificName": "Calluna vulgaris", "biotoptyp": "Biotoptyp 2 Zwergstrauchheide"},
+            ],
+        })
+        self.assertEqual(status, 201, payload)
+        self.assertEqual(payload["count"], 3)
+
+        # Liste lesen
+        status, _, body = self.get("/api/lists/export_test")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["count"], 3)
+        self.assertEqual(data["items"][0]["biotoptyp"], "Biotoptyp 1 Wald")
+
+        # Biotoptyp eines Eintrags ändern
+        status, payload = http_post(self.base + "/api/lists/export_test/items", {
+            "code": "Calvul", "biotoptyp": "Biotoptyp 3 Moor",
+        })
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["item"]["biotoptyp"], "Biotoptyp 3 Moor")
+
+        # Profil speichern und auflisten
+        status, payload = http_post(self.base + "/api/profiles", {
+            "name": "Testprofil", "id": "testprofil",
+            "columns": ["scientificName", "germanName"],
+            "labels": {"scientificName": "Lateinischer Artname", "germanName": "Deutscher Artname"},
+        })
+        self.assertEqual(status, 200, payload)
+        status, _, body = self.get("/api/profiles")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["profiles"][0]["id"], "testprofil")
+
+        # Excel-Export: ein Tabellenblatt pro Biotoptyp
+        req = urllib.request.Request(
+            self.base + "/api/export",
+            data=json.dumps({"list": "export_test", "profile": "testprofil"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            self.assertEqual(resp.status, 200)
+            self.assertIn("spreadsheetml", resp.headers.get("Content-Type", ""))
+            xlsx = resp.read()
+        import io
+        import openpyxl
+        wb = openpyxl.load_workbook(io.BytesIO(xlsx))
+        self.assertEqual(sorted(wb.sheetnames), ["Biotoptyp 1 Wald", "Biotoptyp 3 Moor"])
+        ws = wb["Biotoptyp 1 Wald"]
+        self.assertEqual([c.value for c in ws[1]], ["Lateinischer Artname", "Deutscher Artname"])
+        self.assertEqual(ws.max_row, 3)
 
 
 if __name__ == "__main__":

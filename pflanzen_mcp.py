@@ -44,6 +44,7 @@ import copy
 import difflib
 import gzip
 import hmac
+import io
 import json
 import os
 import re
@@ -117,7 +118,14 @@ SERVER_INSTRUCTIONS = (
     "bei 'not_found' mit pflanzen_search suchen oder den Namen erfragen. Nicht "
     "raten. Neue Kategorien zuerst mit pflanzen_add_category anlegen, dann Werte "
     "mit pflanzen_set_values setzen (Schluessel: Code, EDV-Code oder "
-    "wissenschaftlicher Name)."
+    "wissenschaftlicher Name). "
+    "Foto/Handschrift-Workflow: Kuerzel in vollstaendige wissenschaftliche Namen "
+    "uebersetzen und mit pflanzen_add_entries in eine eigene Liste eintragen "
+    "(inkl. biotoptyp pro Eintrag, z.B. 'Biotoptyp 1 Wald'); unklare Eintraege "
+    "mit pflanzen_search klaeren. Mit pflanzen_profile_list/pflanzen_profile_save "
+    "Spaltenprofile (z.B. Tirol, Vorarlberg) verwalten und mit "
+    "pflanzen_export_excel eine Excel-Datei (ein Tabellenblatt pro Biotoptyp) "
+    "erzeugen und den Download-Link nennen."
 )
 
 
@@ -230,6 +238,24 @@ def base_source_keys() -> set:
     return _BASE_SOURCE_KEYS
 
 
+_BASE_CATEGORY_LABELS: Optional[Dict[str, str]] = None
+
+
+def base_category_labels() -> Dict[str, str]:
+    """Liest key -> label aus js/categories.js (für Excel-Spaltenköpfe)."""
+    global _BASE_CATEGORY_LABELS
+    if _BASE_CATEGORY_LABELS is None:
+        labels: Dict[str, str] = {}
+        try:
+            text = (BASE_DIR / "js" / "categories.js").read_text(encoding="utf-8")
+            for key, label in re.findall(r'key:\s*"([^"]+)"\s*,\s*label:\s*"([^"]+)"', text):
+                labels[key] = label
+        except OSError:
+            pass
+        _BASE_CATEGORY_LABELS = labels
+    return _BASE_CATEGORY_LABELS
+
+
 class SharedStore:
     """Gemeinsamer, persistenter Zustand (Pflanzen, Kategorien, Werte, Listen).
 
@@ -251,6 +277,7 @@ class SharedStore:
             "sources": {},
             "values": {},
             "lists": {},
+            "profiles": {},
         }
 
     def load(self) -> Dict[str, Any]:
@@ -266,7 +293,7 @@ class SharedStore:
         state = self.empty_state()
         state.update(data)
         for key, typ in (("plants", list), ("categories", list), ("sources", dict),
-                         ("values", dict), ("lists", dict)):
+                         ("values", dict), ("lists", dict), ("profiles", dict)):
             if not isinstance(state.get(key), typ):
                 state[key] = typ()
         return state
@@ -726,10 +753,12 @@ class PflanzenService:
 
     def __init__(self, data_file: Path, list_file: Path,
                  state_file: Optional[Path] = None,
-                 problems_file: Optional[Path] = None) -> None:
+                 problems_file: Optional[Path] = None,
+                 public_url: Optional[str] = None) -> None:
         self.data_file = data_file
         self.list_file = list_file
         self.state_file = state_file or DEFAULT_STATE_FILE
+        self.public_url = (public_url or os.environ.get("PFLANZEN_PUBLIC_URL") or "").rstrip("/")
         self.store = SharedStore(self.state_file)
         self.problems_store = ProblemsStore(problems_file or DEFAULT_PROBLEMS_FILE)
         self.list_mirror = ListStore(list_file)
@@ -756,14 +785,18 @@ class PflanzenService:
         return str(item.get("edvCode") or item.get("code") or "").lower()
 
     @staticmethod
-    def _list_item(plant: Dict[str, Any]) -> Dict[str, Any]:
-        return {
+    def _list_item(plant: Dict[str, Any], extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        item = {
             "code": plant.get("code", ""),
             "scientificName": plant.get("scientificName", ""),
             "edvCode": str(plant.get("edvCode", "") or ""),
             "germanName": plant.get("germanName", ""),
             "addedAt": now_iso(),
         }
+        for field in ("biotoptyp", "rawName", "note"):
+            if extra and extra.get(field):
+                item[field] = str(extra[field]).strip()[:200]
+        return item
 
     # --- Listen-Hilfsfunktionen -------------------------------------------
 
@@ -918,7 +951,10 @@ class PflanzenService:
     # --- Listen schreiben -------------------------------------------------
 
     def _add_plants(self, list_id: str, plants: List[Dict[str, Any]],
-                    clear_existing: bool) -> Dict[str, Any]:
+                    clear_existing: bool,
+                    extras: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+        extras = extras or {}
+
         def apply(state: Dict[str, Any]) -> Dict[str, Any]:
             lst = self._ensure_list(state, list_id, create=(list_id == DEFAULT_LIST_ID))
             current = [] if clear_existing else list(lst.get("items") or [])
@@ -927,15 +963,25 @@ class PflanzenService:
             added: List[Dict[str, Any]] = []
             already_present: List[str] = []
             for plant in plants:
-                key = self._item_key(self._list_item(plant))
+                base_item = self._list_item(plant)
+                key = self._item_key(base_item)
+                extra = extras.get(key) or {}
                 if key in existing_keys:
+                    if extra:
+                        for it in items:
+                            if self._item_key(it) == key:
+                                if extra.get("biotoptyp") and not it.get("biotoptyp"):
+                                    it["biotoptyp"] = str(extra["biotoptyp"]).strip()[:200]
+                                if extra.get("rawName") and not it.get("rawName"):
+                                    it["rawName"] = str(extra["rawName"]).strip()[:200]
+                                break
                     already_present.append(str(plant.get("code", "")))
                     continue
                 if len(items) >= MAX_LIST_ENTRIES:
                     raise ValueError(
                         f"KI-Liste ist voll (max. {MAX_LIST_ENTRIES} Einträge)."
                     )
-                item = self._list_item(plant)
+                item = self._list_item(plant, extra)
                 items.append(item)
                 existing_keys.add(key)
                 added.append(item)
@@ -959,7 +1005,12 @@ class PflanzenService:
         list_id = args.get("list") or DEFAULT_LIST_ID
         if not isinstance(list_id, str):
             raise ValueError("'list' muss ein Text (Listen-ID) sein.")
+        biotoptyp = args.get("biotoptyp")
+        if biotoptyp is not None and not isinstance(biotoptyp, str):
+            raise ValueError("'biotoptyp' muss ein Text sein.")
+        biotoptyp = biotoptyp.strip()[:200] if isinstance(biotoptyp, str) else ""
         matched_plants: List[Dict[str, Any]] = []
+        extras: Dict[str, Dict[str, Any]] = {}
         ambiguous: List[Dict[str, Any]] = []
         not_found: List[str] = []
         for raw_name in names:
@@ -969,6 +1020,11 @@ class PflanzenService:
                     or self.db.find_by_identifier(str(result.get("code") or ""))
                 if plant:
                     matched_plants.append(plant)
+                    key = self._item_key(self._list_item(plant))
+                    extra: Dict[str, Any] = {"rawName": raw_name}
+                    if biotoptyp:
+                        extra["biotoptyp"] = biotoptyp
+                    extras.setdefault(key, extra)
             elif result["status"] == "ambiguous":
                 ambiguous.append({
                     "input": raw_name,
@@ -985,7 +1041,7 @@ class PflanzenService:
                 seen.add(key)
                 deduped.append(plant)
 
-        result = self._add_plants(list_id, deduped, clear_existing)
+        result = self._add_plants(list_id, deduped, clear_existing, extras)
         result["ambiguous"] = ambiguous
         result["not_found"] = not_found
         return result
@@ -996,17 +1052,168 @@ class PflanzenService:
         list_id = args.get("list") or DEFAULT_LIST_ID
         if not isinstance(list_id, str):
             raise ValueError("'list' muss ein Text (Listen-ID) sein.")
+        biotoptyp = args.get("biotoptyp")
+        if biotoptyp is not None and not isinstance(biotoptyp, str):
+            raise ValueError("'biotoptyp' muss ein Text sein.")
+        biotoptyp = biotoptyp.strip()[:200] if isinstance(biotoptyp, str) else ""
         plants: List[Dict[str, Any]] = []
+        extras: Dict[str, Dict[str, Any]] = {}
         invalid: List[str] = []
         for code in codes:
             plant = self.db.find_by_identifier(code)
             if plant:
                 plants.append(plant)
+                if biotoptyp:
+                    extras[self._item_key(self._list_item(plant))] = {"biotoptyp": biotoptyp}
             else:
                 invalid.append(code)
-        result = self._add_plants(list_id, plants, clear_existing)
+        result = self._add_plants(list_id, plants, clear_existing, extras)
         result["invalid_codes"] = invalid
         return result
+
+    def tool_add_entries(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Fügt strukturierte Einträge hinzu: {raw, name/code, biotoptyp}."""
+        entries = args.get("entries")
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("'entries' muss eine nicht-leere Liste von Objekten sein.")
+        if len(entries) > 1000:
+            raise ValueError("Zu viele Einträge (max. 1000).")
+        clear_existing = bool(args.get("clear_existing", False))
+        list_id = args.get("list") or DEFAULT_LIST_ID
+        if not isinstance(list_id, str):
+            raise ValueError("'list' muss ein Text (Listen-ID) sein.")
+        matched_plants: List[Dict[str, Any]] = []
+        extras: Dict[str, Dict[str, Any]] = {}
+        ambiguous: List[Dict[str, Any]] = []
+        not_found: List[Dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError("Jeder Eintrag in 'entries' muss ein Objekt sein.")
+            raw = str(entry.get("raw") or entry.get("rawName") or "").strip()[:200]
+            biotoptyp = str(entry.get("biotoptyp") or "").strip()[:200]
+            ident = entry.get("code") or entry.get("edvCode")
+            name = entry.get("name") or entry.get("scientificName") or raw
+            plant = None
+            if ident:
+                plant = self.db.find_by_identifier(str(ident))
+            if plant is None and name:
+                res = self.db.resolve_name(str(name))
+                if res["status"] == "matched":
+                    plant = self.db.find_by_identifier(str(res.get("edvCode") or "")) \
+                        or self.db.find_by_identifier(str(res.get("code") or ""))
+                elif res["status"] == "ambiguous":
+                    ambiguous.append({
+                        "raw": raw or str(name),
+                        "input": str(name),
+                        "biotoptyp": biotoptyp,
+                        "candidates": res.get("candidates", []),
+                    })
+                    continue
+            if plant is None:
+                not_found.append({"raw": raw or str(name), "input": str(name), "biotoptyp": biotoptyp})
+                continue
+            matched_plants.append(plant)
+            key = self._item_key(self._list_item(plant))
+            extra: Dict[str, Any] = {"rawName": raw or str(name)}
+            if biotoptyp:
+                extra["biotoptyp"] = biotoptyp
+            extras.setdefault(key, extra)
+        result = self._add_plants(list_id, matched_plants, clear_existing, extras)
+        result["ambiguous"] = ambiguous
+        result["not_found"] = not_found
+        return result
+
+    def tool_update_list_item(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Ändert einen Listeneintrag (Pflanze, Biotoptyp, Rohname) oder entfernt ihn."""
+        list_id = args.get("list") or DEFAULT_LIST_ID
+        if not isinstance(list_id, str):
+            raise ValueError("'list' muss ein Text (Listen-ID) sein.")
+        if args.get("add") is True:
+            ident = (args.get("identifier") or args.get("code") or args.get("edvCode")
+                     or args.get("scientificName"))
+            if not isinstance(ident, str) or not ident.strip():
+                raise ValueError("Zum Hinzufügen wird 'identifier' (Code/Name) benötigt.")
+            plant = self.db.find_by_identifier(ident)
+            if plant is None:
+                res = self.db.resolve_name(ident)
+                if res.get("status") == "matched":
+                    plant = self.db.find_by_identifier(str(res.get("edvCode") or "")) \
+                        or self.db.find_by_identifier(str(res.get("code") or ""))
+            if plant is None:
+                raise ValueError(f"Pflanze '{ident}' nicht gefunden.")
+            extra: Dict[str, Any] = {}
+            if args.get("biotoptyp"):
+                extra["biotoptyp"] = str(args["biotoptyp"]).strip()[:200]
+            if args.get("rawName"):
+                extra["rawName"] = str(args["rawName"]).strip()[:200]
+            key = self._item_key(self._list_item(plant))
+            res = self._add_plants(list_id, [plant], False, {key: extra} if extra else None)
+            return {"updated": True, "added": res.get("added", []), "count": res.get("count")}
+
+        code = args.get("code")
+        edv = args.get("edvCode")
+        raw = args.get("rawName") if not code and not edv else None
+
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            lst = self._ensure_list(state, list_id, create=(list_id == DEFAULT_LIST_ID))
+            items = list(lst.get("items") or [])
+            idx = None
+            for i, it in enumerate(items):
+                if edv and str(it.get("edvCode") or "").lower() == str(edv).lower():
+                    idx = i
+                    break
+                if code and (
+                    str(it.get("code") or "").lower() == str(code).lower()
+                    or str(it.get("edvCode") or "").lower() == str(code).lower()
+                    or str(it.get("scientificName") or "").lower() == str(code).lower()
+                ):
+                    idx = i
+                    break
+                if raw and str(it.get("rawName") or "").lower() == str(raw).lower():
+                    idx = i
+                    break
+            if idx is None:
+                raise ValueError("Eintrag nicht in der Liste gefunden.")
+            item = items[idx]
+            ts = now_iso()
+            if args.get("remove") is True:
+                removed = items.pop(idx)
+                lst["items"] = items
+                lst["updatedAt"] = ts
+                self._mirror_default(lst)
+                return {"updated": True, "removed": removed, "count": len(items), "updatedAt": ts}
+            new_ident = (args.get("new_code") or args.get("new_edvCode")
+                         or args.get("new_scientificName"))
+            if new_ident:
+                plant = self.db.find_by_identifier(str(new_ident))
+                if plant is None:
+                    res = self.db.resolve_name(str(new_ident))
+                    if res.get("status") == "matched":
+                        plant = self.db.find_by_identifier(str(res.get("edvCode") or "")) \
+                            or self.db.find_by_identifier(str(res.get("code") or ""))
+                if plant is None:
+                    raise ValueError(f"Pflanze '{new_ident}' nicht gefunden.")
+                replacement = self._list_item(plant, {
+                    "biotoptyp": item.get("biotoptyp"),
+                    "rawName": item.get("rawName"),
+                    "note": item.get("note"),
+                })
+                replacement["addedAt"] = item.get("addedAt") or replacement["addedAt"]
+                item = replacement
+                items[idx] = item
+            for field in ("biotoptyp", "rawName", "note"):
+                if field in args and args.get(field) is not None:
+                    val = str(args.get(field)).strip()[:200]
+                    if val:
+                        item[field] = val
+                    else:
+                        item.pop(field, None)
+            lst["items"] = items
+            lst["updatedAt"] = ts
+            self._mirror_default(lst)
+            return {"updated": True, "item": item, "count": len(items), "updatedAt": ts}
+
+        return self.store.update(apply)
 
     def tool_remove_codes(self, args: Dict[str, Any]) -> Dict[str, Any]:
         codes = validate_string_list(args.get("codes"), "codes", max_items=500)
@@ -1127,11 +1334,16 @@ class PflanzenService:
 
         db = self.db
         plants: List[Dict[str, Any]] = []
+        extras: Dict[str, Dict[str, Any]] = {}
         invalid: List[str] = []
         seen = set()
         for item in raw_items:
+            extra: Dict[str, Any] = {}
             if isinstance(item, dict):
                 ident = item.get("edvCode") or item.get("code") or item.get("scientificName")
+                for field in ("biotoptyp", "rawName", "note"):
+                    if item.get(field):
+                        extra[field] = str(item[field]).strip()[:200]
             else:
                 ident = item
             if not isinstance(ident, str) or not ident.strip():
@@ -1151,6 +1363,8 @@ class PflanzenService:
                 continue
             seen.add(key)
             plants.append(plant)
+            if extra:
+                extras[key] = extra
 
         def apply(state: Dict[str, Any]) -> Dict[str, Any]:
             lists = state.setdefault("lists", {})
@@ -1175,7 +1389,10 @@ class PflanzenService:
                 }
                 lists[list_id] = lst
                 status = "created"
-            lst["items"] = [self._list_item(p) for p in plants] if mode == "manual" else []
+            lst["items"] = [
+                self._list_item(p, extras.get(self._item_key(self._list_item(p))))
+                for p in plants
+            ] if mode == "manual" else []
             self._mirror_default(lst)
             return {
                 "status": status,
@@ -1779,6 +1996,341 @@ class PflanzenService:
             raise ValueError(f"Problem '{problem_id}' nicht gefunden.")
         return self.problems_store.update(apply)
 
+    # --- Profile ----------------------------------------------------------
+
+    def tool_profile_list(self, args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        state = self.store.load()
+        profiles = state.get("profiles") or {}
+        items = [p for p in profiles.values() if isinstance(p, dict)]
+        items.sort(key=lambda p: str(p.get("name") or p.get("id") or "").lower())
+        return {"count": len(items), "profiles": items}
+
+    def tool_profile_save(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        name = args.get("name") or args.get("label")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("'name' muss ein nicht-leerer Text sein.")
+        name = name.strip()[:120]
+        profile_id = args.get("id") or slugify_key(name)
+        if not isinstance(profile_id, str) or not CATEGORY_KEY_RE.match(profile_id):
+            raise ValueError("Ungültige Profil-ID (erlaubt: Buchstaben, Ziffern, _).")
+        raw_cols = args.get("columns")
+        if raw_cols is None:
+            raw_cols = args.get("enabled")
+        if not isinstance(raw_cols, list) or not raw_cols:
+            raise ValueError("'columns' muss eine nicht-leere Liste von Kategorie-Schlüsseln sein.")
+        columns: List[str] = []
+        for c in raw_cols:
+            if not isinstance(c, str) or not c.strip():
+                raise ValueError("Alle Spalten in 'columns' müssen Texte sein.")
+            if c.strip() not in columns:
+                columns.append(c.strip())
+        order = args.get("order")
+        if isinstance(order, list):
+            order = [str(o).strip() for o in order if isinstance(o, str) and o.strip()]
+        else:
+            order = []
+        labels = args.get("labels") or args.get("columnLabels") or {}
+        if not isinstance(labels, dict):
+            raise ValueError("'labels' muss ein Objekt {spalte: Anzeigename} sein.")
+        clean_labels = {str(k): str(v)[:120] for k, v in labels.items() if v}
+        description = args.get("description") or ""
+        if not isinstance(description, str):
+            raise ValueError("'description' muss ein Text sein.")
+        overwrite = args.get("overwrite", True) is not False
+
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            profiles = state.setdefault("profiles", {})
+            if profile_id in profiles and not overwrite:
+                raise ValueError(f"Profil '{profile_id}' existiert bereits (overwrite=true zum Ersetzen).")
+            ts = now_iso()
+            prof = {
+                "id": profile_id,
+                "name": name,
+                "description": description[:500],
+                "columns": columns,
+                "order": order or columns,
+                "labels": clean_labels,
+                "updatedAt": ts,
+            }
+            profiles[profile_id] = prof
+            return {"saved": True, "profile": prof}
+        return self.store.update(apply)
+
+    def tool_profile_delete(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        profile_id = args.get("id") or args.get("name")
+        if not isinstance(profile_id, str) or not profile_id.strip():
+            raise ValueError("'id' muss eine Profil-ID sein.")
+        profile_id = profile_id.strip()
+
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            profiles = state.setdefault("profiles", {})
+            if profile_id not in profiles:
+                raise ValueError(f"Profil '{profile_id}' nicht gefunden.")
+            del profiles[profile_id]
+            return {"deleted": True, "id": profile_id}
+        return self.store.update(apply)
+
+    # --- Excel-Export -----------------------------------------------------
+
+    def _export_plants(self, list_id: Optional[str], codes: Optional[List[str]]):
+        state = self.store.load()
+        biotop_map: Dict[str, str] = {}
+        list_items: Optional[List[Dict[str, Any]]] = None
+        if list_id:
+            lst = (state.get("lists") or {}).get(list_id)
+            if isinstance(lst, dict):
+                if lst.get("mode", "manual") == "all":
+                    list_items = [
+                        {"code": p.get("code", ""), "edvCode": str(p.get("edvCode") or ""),
+                         "scientificName": p.get("scientificName", "")}
+                        for p in self.db.plants
+                    ]
+                else:
+                    list_items = [it for it in (lst.get("items") or []) if isinstance(it, dict)]
+            elif list_id == DEFAULT_LIST_ID:
+                legacy = self.list_mirror.load() if self.list_file.is_file() else {"items": []}
+                list_items = [it for it in (legacy.get("items") or []) if isinstance(it, dict)]
+            else:
+                raise ValueError(f"Liste '{list_id}' nicht gefunden.")
+            for it in list_items or []:
+                if it.get("biotoptyp"):
+                    key = str(it.get("edvCode") or it.get("code") or "").lower()
+                    if key:
+                        biotop_map[key] = str(it["biotoptyp"]).strip()[:200]
+
+        def resolve_ident(ident: Any) -> Optional[Dict[str, Any]]:
+            if not isinstance(ident, str) or not ident.strip():
+                return None
+            plant = self.db.find_by_identifier(ident.strip())
+            if plant is None:
+                res = self.db.resolve_name(ident.strip())
+                if res.get("status") == "matched":
+                    plant = self.db.find_by_identifier(str(res.get("edvCode") or "")) \
+                        or self.db.find_by_identifier(str(res.get("code") or ""))
+            return plant
+
+        ordered: List[Dict[str, Any]] = []
+        if isinstance(codes, list) and codes:
+            for ident in codes:
+                plant = resolve_ident(ident)
+                if plant:
+                    ordered.append(plant)
+        elif list_items is not None:
+            for it in list_items:
+                plant = None
+                if it.get("edvCode"):
+                    plant = self.db.find_by_identifier(str(it["edvCode"]))
+                if plant is None and it.get("code"):
+                    plant = self.db.find_by_identifier(str(it["code"]))
+                if plant is None and it.get("scientificName"):
+                    plant = resolve_ident(str(it["scientificName"]))
+                if plant:
+                    ordered.append(plant)
+        else:
+            raise ValueError("'list' oder 'codes' muss angegeben sein.")
+        return ordered, biotop_map
+
+    def _export_columns(self, state: Dict[str, Any], profile_id: Optional[str],
+                        columns: Optional[List[str]], column_labels: Optional[Dict[str, str]]):
+        labels = dict(base_category_labels())
+        missing: Dict[str, Tuple[str, str]] = {}
+        for c in state.get("categories") or []:
+            if isinstance(c, dict) and c.get("key"):
+                labels[c["key"]] = c.get("label") or c["key"]
+                missing[c["key"]] = (
+                    c.get("missing_label") or "?",
+                    c.get("missing_note") or "Nicht im Dokument vorhanden",
+                )
+        labels["biotoptyp"] = "Biotoptyp"
+        profile = None
+        if profile_id:
+            profiles = state.get("profiles") or {}
+            profile = profiles.get(profile_id)
+            if profile is None:
+                for pr in profiles.values():
+                    if isinstance(pr, dict) and pr.get("name") == profile_id:
+                        profile = pr
+                        break
+            if profile is None:
+                raise ValueError(f"Profil '{profile_id}' nicht gefunden.")
+        if profile:
+            cols = profile.get("columns") or profile.get("enabled") or []
+            labels.update(profile.get("labels") or profile.get("columnLabels") or {})
+        elif isinstance(columns, list) and columns:
+            cols = [str(c).strip() for c in columns if isinstance(c, str) and c.strip()]
+        else:
+            cols = ["scientificName", "germanName", "roteListeAT2022", "schutzStatusBL", "ffhAnhangLegal"]
+        if isinstance(column_labels, dict):
+            labels.update({str(k): str(v)[:120] for k, v in column_labels.items() if v})
+        if not cols:
+            raise ValueError("Keine Spalten angegeben.")
+        return cols, labels, missing
+
+    @staticmethod
+    def _export_cell_value(plant: Dict[str, Any], key: str,
+                           missing: Dict[str, Tuple[str, str]]) -> str:
+        if key == "schutzStatusBL":
+            status = plant.get("schutzStatus") or {}
+            if isinstance(status, dict) and any(status.values()):
+                legend = {"tg": "teilw.", "vg": "voll.", "gg": "gänz."}
+                return "; ".join(f"{k}: {legend.get(v, v)}" for k, v in status.items() if v)
+            return "—"
+        if key == "ffhPrioritaet":
+            return "Ja" if plant.get("ffhPrioritaet") else "—"
+        if key == "link":
+            if plant.get("edvCode"):
+                return f"flora-austriaca.at/detail.php?edv_code={plant.get('edvCode')}"
+            return "—"
+        if key == "quellen":
+            sources = plant.get("_sources") or {}
+            if isinstance(sources, dict) and sources:
+                return ", ".join(sorted({str(v) for v in sources.values() if v}))
+            return "—"
+        raw = plant.get(key)
+        if isinstance(raw, dict) and "value" in raw:
+            raw = raw.get("value")
+        if raw is None or raw == "":
+            if key in missing:
+                return missing[key][0]
+            return "—"
+        return str(raw)
+
+    def build_export_workbook(self, list_id: Optional[str] = None,
+                              codes: Optional[List[str]] = None,
+                              profile: Optional[str] = None,
+                              columns: Optional[List[str]] = None,
+                              column_labels: Optional[Dict[str, str]] = None):
+        try:
+            import openpyxl
+            from openpyxl.styles import Alignment, Font, PatternFill
+            from openpyxl.utils import get_column_letter
+        except ImportError as err:  # pragma: no cover
+            raise ValueError("Excel-Export benötigt das Python-Paket 'openpyxl'.") from err
+        state = self.store.load()
+        cols, labels, missing = self._export_columns(state, profile, columns, column_labels)
+        plants, biotop_map = self._export_plants(list_id, codes)
+        if not plants:
+            raise ValueError("Keine Pflanzen zum Exportieren gefunden.")
+
+        def bio_of(p: Dict[str, Any]) -> str:
+            key = str(p.get("edvCode") or p.get("code") or "").lower()
+            return biotop_map.get(key, "")
+
+        has_bio = any(bio_of(p) for p in plants)
+        groups: List[Tuple[str, List[Dict[str, Any]]]] = []
+        if has_bio:
+            grouped: Dict[str, List[Dict[str, Any]]] = {}
+            order: List[str] = []
+            for p in plants:
+                b = bio_of(p) or "Ohne Biotoptyp"
+                if b not in grouped:
+                    grouped[b] = []
+                    order.append(b)
+                grouped[b].append(p)
+            order = [b for b in order if b != "Ohne Biotoptyp"] + \
+                    (["Ohne Biotoptyp"] if "Ohne Biotoptyp" in grouped else [])
+            groups = [(b, grouped[b]) for b in order]
+        else:
+            title = "Artenliste"
+            if list_id:
+                lst = (state.get("lists") or {}).get(list_id)
+                if isinstance(lst, dict) and lst.get("name"):
+                    title = str(lst["name"])[:31]
+            groups = [(title, plants)]
+
+        used: set = set()
+
+        def safe_sheet(name: str) -> str:
+            clean = re.sub(r"[\[\]:*?/\\]", " ", str(name)).strip() or "Blatt"
+            clean = clean[:31]
+            base = clean
+            i = 2
+            while clean.lower() in used:
+                suffix = f" ({i})"
+                clean = base[:31 - len(suffix)] + suffix
+                i += 1
+            used.add(clean.lower())
+            return clean
+
+        wb = openpyxl.Workbook()
+        wb.remove(wb.active)
+        header_font = Font(bold=True, color="FFFFFF")
+        header_fill = PatternFill("solid", fgColor="2E7D32")
+        sheet_info: List[Dict[str, Any]] = []
+        for title, group_plants in groups:
+            ws = wb.create_sheet(safe_sheet(title))
+            headers = [labels.get(c, c) for c in cols]
+            ws.append(headers)
+            for cell in ws[1]:
+                cell.font = header_font
+                cell.fill = header_fill
+                cell.alignment = Alignment(vertical="center")
+            widths = [min(60, len(str(h)) + 2) for h in headers]
+            for p in group_plants:
+                row = []
+                for i, c in enumerate(cols):
+                    if c == "biotoptyp":
+                        val = bio_of(p) or "—"
+                    else:
+                        val = self._export_cell_value(p, c, missing)
+                    val = "" if val is None else str(val)
+                    row.append(val)
+                    widths[i] = min(60, max(widths[i], len(val) + 2))
+                ws.append(row)
+            ws.freeze_panes = "A2"
+            for i, w in enumerate(widths, start=1):
+                ws.column_dimensions[get_column_letter(i)].width = w
+            sheet_info.append({"name": ws.title, "rows": len(group_plants)})
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue(), sheet_info, labels, cols
+
+    def tool_export_excel(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        list_id = args.get("list")
+        codes = args.get("codes")
+        if list_id is not None and not isinstance(list_id, str):
+            raise ValueError("'list' muss ein Text (Listen-ID) sein.")
+        if codes is not None and not isinstance(codes, list):
+            raise ValueError("'codes' muss eine Liste von Codes sein.")
+        profile = args.get("profile")
+        if profile is not None and not isinstance(profile, str):
+            raise ValueError("'profile' muss eine Profil-ID oder ein Profilname sein.")
+        columns = args.get("columns")
+        if columns is not None and not isinstance(columns, list):
+            raise ValueError("'columns' muss eine Liste von Kategorie-Schlüsseln sein.")
+        column_labels = args.get("column_labels")
+        if column_labels is not None and not isinstance(column_labels, dict):
+            raise ValueError("'column_labels' muss ein Objekt sein.")
+        data, sheet_info, labels, cols = self.build_export_workbook(
+            list_id=list_id, codes=codes, profile=profile,
+            columns=columns, column_labels=column_labels,
+        )
+        raw_name = args.get("filename")
+        if isinstance(raw_name, str) and raw_name.strip():
+            base = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_name.strip())[:80]
+        else:
+            base = "pflanzen_export_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+        if not base.lower().endswith(".xlsx"):
+            base += ".xlsx"
+        exports_dir = self.state_file.parent / "exports"
+        exports_dir.mkdir(parents=True, exist_ok=True)
+        filename = base
+        counter = 2
+        while (exports_dir / filename).exists():
+            filename = base[:-5] + f"_{counter}.xlsx"
+            counter += 1
+        (exports_dir / filename).write_bytes(data)
+        base_url = (args.get("base_url") or self.public_url or "").rstrip("/")
+        url = f"{base_url}/exports/{filename}" if base_url else f"/exports/{filename}"
+        return {
+            "ok": True,
+            "filename": filename,
+            "url": url,
+            "sheets": sheet_info,
+            "columns": [{"key": c, "label": labels.get(c, c)} for c in cols],
+            "count": sum(s["rows"] for s in sheet_info),
+        }
+
     def tool_info(self, args: Dict[str, Any]) -> Dict[str, Any]:
         state = self.store.load()
         db = self.db
@@ -2205,6 +2757,122 @@ def list_tools() -> Dict[str, Any]:
                 },
             },
             {
+                "name": "pflanzen_add_entries",
+                "description": (
+                    "Ideal für handschriftliche Notizen/Fotos: übernimmt strukturierte "
+                    "Einträge in eine Liste. Jeder Eintrag: {raw: handschriftliches Kürzel/"
+                    "Original, name: aufgelöster wissenschaftlicher Name ODER code: 6-Buchstaben-/"
+                    "EDV-Code, biotoptyp: optional z.B. 'Biotoptyp 1 Wald'}. Nicht aufgelöste "
+                    "Einträge werden mit raw+biotoptyp zurückgemeldet, damit du sie mit "
+                    "pflanzen_search klären und erneut senden kannst. clear_existing=true "
+                    "ersetzt die Liste. Änderungen gelten für alle Nutzer."
+                ),
+                "annotations": {"readOnlyHint": False, "destructiveHint": True},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "entries": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "raw": {"type": "string", "description": "Original-Kürzel/Notiz, z.B. 'Picea ab.'"},
+                                    "name": {"type": "string", "description": "Aufgelöster wissenschaftlicher Name"},
+                                    "code": {"type": "string", "description": "Alternativ: 6-Buchstaben- oder EDV-Code"},
+                                    "biotoptyp": {"type": "string", "description": "Optional: Biotoptyp, z.B. 'Biotoptyp 1 Wald'"},
+                                },
+                            },
+                        },
+                        "clear_existing": {"type": "boolean", "default": False},
+                        "list": list_param,
+                    },
+                    "required": ["entries"],
+                },
+            },
+            {
+                "name": "pflanzen_update_list_item",
+                "description": (
+                    "Ändert einen einzelnen Listeneintrag (Pflanze ersetzen, Biotoptyp oder "
+                    "Rohname setzen) oder entfernt ihn. Auswahl per code/edvCode/rawName. "
+                    "Mit add=true und identifier wird eine Pflanze zur Liste hinzugefügt."
+                ),
+                "annotations": {"readOnlyHint": False, "destructiveHint": True},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "list": list_param,
+                        "code": {"type": "string", "description": "Bisheriger 6-Buchstaben-Code"},
+                        "edvCode": {"type": "string", "description": "Bisheriger EDV-Code"},
+                        "rawName": {"type": "string", "description": "Bisheriger Rohname (falls kein Code bekannt)"},
+                        "new_code": {"type": "string", "description": "Neue Pflanze (Code, EDV-Code oder Name)"},
+                        "biotoptyp": {"type": "string", "description": "Neuer Biotoptyp (leer = entfernen)"},
+                        "note": {"type": "string", "description": "Neue Notiz"},
+                        "remove": {"type": "boolean", "default": False},
+                        "add": {"type": "boolean", "default": False, "description": "true = Pflanze hinzufügen (identifier nötig)"},
+                        "identifier": {"type": "string", "description": "Bei add=true: Code/EDV-Code/Name"},
+                    },
+                },
+            },
+            {
+                "name": "pflanzen_profile_list",
+                "description": "Listet gespeicherte Berichts-/Spaltenprofile (z.B. Tirol, Vorarlberg).",
+                "annotations": {"readOnlyHint": True},
+                "inputSchema": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "pflanzen_profile_save",
+                "description": (
+                    "Legt ein Spaltenprofil an/aktualisiert es (z.B. Region Salzburg/Tirol). "
+                    "columns = Liste der Kategorie-Schlüssel in gewünschter Reihenfolge; "
+                    "labels = optionale Anzeigenamen der Spalten."
+                ),
+                "annotations": {"readOnlyHint": False, "destructiveHint": False},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "Profilname, z.B. 'Tirol'"},
+                        "id": {"type": "string", "description": "Optional: Kurz-ID"},
+                        "description": {"type": "string"},
+                        "columns": {"type": "array", "items": {"type": "string"}, "description": "Kategorie-Schlüssel, z.B. ['scientificName','germanName','roteListeTirolNord','schutzTirol']"},
+                        "labels": {"type": "object", "description": "Optionale Spaltenüberschriften {schlüssel: Label}"},
+                        "overwrite": {"type": "boolean", "default": True},
+                    },
+                    "required": ["name", "columns"],
+                },
+            },
+            {
+                "name": "pflanzen_profile_delete",
+                "description": "Löscht ein gespeichertes Spaltenprofil.",
+                "annotations": {"readOnlyHint": False, "destructiveHint": True},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"id": {"type": "string", "description": "Profil-ID oder Name"}},
+                    "required": ["id"],
+                },
+            },
+            {
+                "name": "pflanzen_export_excel",
+                "description": (
+                    "Erstellt eine Excel-Datei (.xlsx) aus einer Liste oder Auswahl von Codes. "
+                    "Gibt einen Download-Link zurück, den der Nutzer im Browser öffnen kann. "
+                    "Wenn Einträge einen Biotoptyp haben, wird pro Biotoptyp ein eigenes "
+                    "Tabellenblatt erzeugt. Spalten über profile (z.B. 'tirol', 'vorarlberg') "
+                    "oder columns (Kategorie-Schlüssel) wählbar."
+                ),
+                "annotations": {"readOnlyHint": False, "destructiveHint": False},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "list": {"type": "string", "description": "Listen-ID (oder weglassen und codes angeben)"},
+                        "codes": {"type": "array", "items": {"type": "string"}, "description": "Optional: Auswahl von Codes/EDV-Codes"},
+                        "profile": {"type": "string", "description": "Profil-ID oder Name, z.B. 'tirol'"},
+                        "columns": {"type": "array", "items": {"type": "string"}, "description": "Alternativ: Spalten-Schlüssel"},
+                        "column_labels": {"type": "object", "description": "Optionale Spaltenüberschriften"},
+                        "filename": {"type": "string", "description": "Optionaler Dateiname"},
+                    },
+                },
+            },
+            {
                 "name": "pflanzen_info",
                 "description": "Übersicht: Anzahl Pflanzen, benutzerdefinierte Kategorien, Listen und letzte Änderung.",
                 "annotations": {"readOnlyHint": True},
@@ -2225,6 +2893,12 @@ class MCPHandler:
             "pflanzen_get_list": self.service.tool_get_list,
             "pflanzen_add_names": self.service.tool_add_names,
             "pflanzen_add_codes": self.service.tool_add_codes,
+            "pflanzen_add_entries": self.service.tool_add_entries,
+            "pflanzen_update_list_item": self.service.tool_update_list_item,
+            "pflanzen_profile_list": self.service.tool_profile_list,
+            "pflanzen_profile_save": self.service.tool_profile_save,
+            "pflanzen_profile_delete": self.service.tool_profile_delete,
+            "pflanzen_export_excel": self.service.tool_export_excel,
             "pflanzen_remove_codes": self.service.tool_remove_codes,
             "pflanzen_clear_list": self.service.tool_clear_list,
             "pflanzen_list_create": self.service.tool_list_create,
@@ -2620,6 +3294,7 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
         ".svg": "image/svg+xml",
         ".ico": "image/x-icon",
         ".txt": "text/plain; charset=utf-8",
+        ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     }
     _STATIC_ALLOWED_FILES = {"index.html", "favicon.svg", "data/flora_austriaca_full.json"}
 
@@ -2687,6 +3362,25 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
                              cache="no-store", head_only=head_only)
             return
 
+        if rel.startswith("exports/"):
+            name = rel[len("exports/"):]
+            if not name or "/" in name or "\\" in name or ".." in name:
+                self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8", head_only=head_only)
+                return
+            state_file = self.mcp_server.state_file or DEFAULT_STATE_FILE
+            target = state_file.parent / "exports" / name
+            if not target.is_file():
+                self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8", head_only=head_only)
+                return
+            try:
+                body = target.read_bytes()
+            except OSError:
+                self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, b"Error", "text/plain; charset=utf-8", head_only=head_only)
+                return
+            self._send_bytes(HTTPStatus.OK, body, self._STATIC_TYPES[".xlsx"], cache="no-store",
+                             head_only=head_only,
+                             extra_headers={"Content-Disposition": f'attachment; filename="{name}"'})
+            return
         if rel == "favicon.ico":
             self._send_bytes(HTTPStatus.NO_CONTENT, b"", "image/x-icon", head_only=head_only)
             return
@@ -2739,6 +3433,132 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
         self._send_bytes(HTTPStatus.OK, body, ctype, cache="no-cache",
                          head_only=head_only, extra_headers=extra)
 
+    def _send_download(self, body: bytes, filename: str) -> None:
+        safe = re.sub(r'[^A-Za-z0-9._-]+', '_', filename or "export.xlsx")
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", self._STATIC_TYPES[".xlsx"])
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition", f'attachment; filename="{safe}"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _handle_get_list(self, list_id: str) -> None:
+        try:
+            result = self.mcp_server.mcp_handler.service.tool_get_list({"list": list_id})
+        except ValueError as err:
+            self._send_payload(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(err)})
+            return
+        except Exception as err:
+            print(f"pflanzen_mcp: Liste lesen fehlgeschlagen: {err}", file=sys.stderr, flush=True)
+            self._send_payload(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Interner Fehler."})
+            return
+        self._send_payload(HTTPStatus.OK, {"ok": True, **result}, {"Cache-Control": "no-store"})
+
+    def _handle_get_profiles(self) -> None:
+        try:
+            result = self.mcp_server.mcp_handler.service.tool_profile_list({})
+        except Exception:
+            result = {"count": 0, "profiles": []}
+        self._send_payload(HTTPStatus.OK, {"ok": True, **result}, {"Cache-Control": "no-store"})
+
+    def _handle_profile_save(self) -> None:
+        payload = self._read_json_body()
+        if payload is None:
+            return
+        try:
+            result = self.mcp_server.mcp_handler.service.tool_profile_save(payload)
+        except ValueError as err:
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(err)})
+            return
+        except Exception as err:
+            print(f"pflanzen_mcp: Profil speichern fehlgeschlagen: {err}", file=sys.stderr, flush=True)
+            self._send_payload(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Interner Fehler."})
+            return
+        self._send_payload(HTTPStatus.OK, {"ok": True, **result})
+
+    def _handle_profile_delete(self) -> None:
+        payload = self._read_json_body()
+        if payload is None:
+            return
+        try:
+            result = self.mcp_server.mcp_handler.service.tool_profile_delete(payload)
+        except ValueError as err:
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(err)})
+            return
+        self._send_payload(HTTPStatus.OK, {"ok": True, **result})
+
+    def _handle_update_list_item(self, list_id: str) -> None:
+        payload = self._read_json_body()
+        if payload is None:
+            return
+        payload = dict(payload)
+        payload["list"] = list_id
+        try:
+            result = self.mcp_server.mcp_handler.service.tool_update_list_item(payload)
+        except ValueError as err:
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(err)})
+            return
+        except Exception as err:
+            print(f"pflanzen_mcp: Listeneintrag ändern fehlgeschlagen: {err}", file=sys.stderr, flush=True)
+            self._send_payload(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Interner Fehler."})
+            return
+        self._send_payload(HTTPStatus.OK, {"ok": True, **result})
+
+    def _handle_export_get(self) -> None:
+        query = parse_qs(urlsplit(self.path).query)
+        def one(key):
+            vals = query.get(key)
+            return vals[0] if vals else None
+        list_id = one("list")
+        profile = one("profile")
+        columns = [c for c in (one("columns") or "").split(",") if c.strip()] or None
+        codes = [c for c in (one("codes") or "").split(",") if c.strip()] or None
+        filename = one("filename")
+        try:
+            data, sheet_info, _labels, _cols = self.mcp_server.mcp_handler.service.build_export_workbook(
+                list_id=list_id, codes=codes, profile=profile, columns=columns,
+            )
+        except ValueError as err:
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(err)})
+            return
+        except Exception as err:
+            print(f"pflanzen_mcp: Excel-Export fehlgeschlagen: {err}", file=sys.stderr, flush=True)
+            self._send_payload(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Interner Fehler."})
+            return
+        name = filename or ("pflanzen_export_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".xlsx")
+        if not name.lower().endswith(".xlsx"):
+            name += ".xlsx"
+        self._send_download(data, name)
+
+    def _handle_export_post(self) -> None:
+        payload = self._read_json_body(max_bytes=2_000_000)
+        if payload is None:
+            return
+        try:
+            data, sheet_info, _labels, _cols = self.mcp_server.mcp_handler.service.build_export_workbook(
+                list_id=payload.get("list"),
+                codes=payload.get("codes"),
+                profile=payload.get("profile"),
+                columns=payload.get("columns"),
+                column_labels=payload.get("column_labels"),
+            )
+        except ValueError as err:
+            self._send_payload(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(err)})
+            return
+        except Exception as err:
+            print(f"pflanzen_mcp: Excel-Export fehlgeschlagen: {err}", file=sys.stderr, flush=True)
+            self._send_payload(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Interner Fehler."})
+            return
+        name = payload.get("filename") or ("pflanzen_export_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".xlsx")
+        if not str(name).lower().endswith(".xlsx"):
+            name = str(name) + ".xlsx"
+        self._send_download(data, str(name))
+
     def _handle_get_problems(self) -> None:
         """GET /api/problems?status=open|resolved|all – Problemmeldungen lesen."""
         query = parse_qs(urlsplit(self.path).query)
@@ -2756,18 +3576,28 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
         }, {"Cache-Control": "no-store"})
 
     def do_GET(self) -> None:  # noqa: N802
-        if self._request_path() == self.mcp_server.mcp_path:
+        path = self._request_path()
+        if path == self.mcp_server.mcp_path:
             self._handle_unsupported_method()
             return
-        if self._request_path() == "/api/problems":
+        if path == "/api/problems":
             self._handle_get_problems()
             return
-        if self._request_path() == "/api/lists":
+        if path == "/api/profiles":
+            self._handle_get_profiles()
+            return
+        if path == "/api/export":
+            self._handle_export_get()
+            return
+        if path == "/api/lists":
             try:
                 data = self.mcp_server.mcp_handler.service.tool_list_list({})
             except Exception:
                 data = {"count": 0, "lists": []}
             self._send_payload(HTTPStatus.OK, {"ok": True, **data}, {"Cache-Control": "no-store"})
+            return
+        if path.startswith("/api/lists/") and len(path) > len("/api/lists/"):
+            self._handle_get_list(unquote(path[len("/api/lists/"):]))
             return
         self._serve_static(head_only=False)
 
@@ -2944,6 +3774,20 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
         if self._request_path() == "/api/lists/delete":
             self._handle_delete_list()
             return
+        if self._request_path() == "/api/profiles":
+            self._handle_profile_save()
+            return
+        if self._request_path() == "/api/profiles/delete":
+            self._handle_profile_delete()
+            return
+        if self._request_path() == "/api/export":
+            self._handle_export_post()
+            return
+        if self._request_path().startswith("/api/lists/") and self._request_path().endswith("/items"):
+            list_id = unquote(self._request_path()[len("/api/lists/"):-len("/items")])
+            if list_id:
+                self._handle_update_list_item(list_id)
+                return
         if not self._check_common():
             return
 
@@ -3122,6 +3966,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--no-static", action="store_true",
         help="Keine statische Web-App über den HTTP-Server ausliefern",
     )
+    parser.add_argument(
+        "--public-url", default=None,
+        help="Öffentliche Basis-URL (z.B. Tunnel/Server) für Download-Links aus MCP-Tools "
+             "(besser per Umgebungsvariable PFLANZEN_PUBLIC_URL)",
+    )
     parsed = parser.parse_args(argv)
 
     if bool(parsed.tls_cert) != bool(parsed.tls_key):
@@ -3137,6 +3986,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         list_file=list_file,
         state_file=state_file,
         problems_file=problems_file,
+        public_url=parsed.public_url,
     )
     handler = MCPHandler(service)
 

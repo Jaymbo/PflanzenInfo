@@ -92,6 +92,9 @@ const CATEGORIES = [
   { key: "verbreitungGlobal", label: "Globale Verbreitung", group: "Verbreitung", source: "infoFlora", defaultOn: false },
   { key: "verbreitungEuropa", label: "Verbreitung Europa", group: "Verbreitung", source: "iflora", defaultOn: false },
 
+  // === LISTE ===
+  { key: "biotoptyp",    label: "Biotoptyp",      group: "Liste", source: "manuell", defaultOn: false },
+
   // === METADATEN ===
   { key: "quellen",       label: "Datenquellen",   group: "Metadaten", source: "manuell", defaultOn: false },
   { key: "link",          label: "Link zu Flora-Austriaca", group: "Metadaten", source: "floraAustriaca", defaultOn: false },

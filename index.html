@@ -37,9 +37,11 @@
     <button id="btnImport" title="Pflanzendatenbank importieren (JSON)"><svg class="icon"><use href="#i-import"></use></svg><span>Import</span></button>
     <button id="btnExport" title="Pflanzendatenbank exportieren (JSON)"><svg class="icon"><use href="#i-export"></use></svg><span>Export</span></button>
     <button id="btnExportCsv" title="Tabelle als CSV exportieren"><svg class="icon"><use href="#i-file"></use></svg><span>CSV</span></button>
+    <button id="btnExportExcel" title="Tabelle als Excel exportieren (ein Tabellenblatt pro Biotoptyp)"><svg class="icon"><use href="#i-file"></use></svg><span>Excel</span></button>
     <span class="topbar-divider" aria-hidden="true"></span>
     <label class="topbar-label" for="listSelect">Liste</label>
     <select id="listSelect" title="Liste auswählen"></select>
+    <button id="btnEditList" class="topbar-icon" title="Ausgewählte Liste prüfen/bearbeiten (Pflanzen, Biotoptyp)" aria-label="Ausgewählte Liste bearbeiten"><svg class="icon"><use href="#i-search"></use></svg></button>
     <button id="btnDeleteList" class="topbar-icon" title="Ausgewählte Liste löschen" aria-label="Ausgewählte Liste löschen"><svg class="icon"><use href="#i-trash"></use></svg></button>
     <button id="btnLoadKiList" class="topbar-primary" title="Ausgewählte Pflanzenliste laden"><svg class="icon"><use href="#i-spark"></use></svg><span>Liste laden</span></button>
     <details class="help-dropdown">
@@ -54,6 +56,9 @@
         <p><b>Liste laden:</b> Lädt die in der Auswahlbox gewählte gemeinsame Pflanzenliste (verwaltet vom MCP-Server <code>pflanzen_mcp.py</code>, gespeichert in <code>data/shared_state.json</code>) in die Auswahl. Die bisherige Auswahl wird ersetzt.</p>
         <p><b>Kategorien ausblenden:</b> Über das Papierkorb-Symbol lassen sich nicht benötigte Kategorien dauerhaft ausblenden. Mit „Einblenden“ holt man sie zurück.</p>
         <p><b>Tabelle bearbeiten:</b> Zelle anklicken, um Werte manuell zu ändern, Quellenlinks/Seiten hinzuzufügen oder Einträge zu entfernen. Farben: grün = mit Quelle belegt, blau = manueller Eintrag, orange = unsicher.</p>
+        <p><b>Excel-Export:</b> Exportiert die aktuelle Tabelle als <code>.xlsx</code>. Wenn die Einträge der geladenen Liste einen Biotoptyp haben, wird pro Biotoptyp ein eigenes Tabellenblatt erzeugt.</p>
+        <p><b>Liste bearbeiten:</b> Über das Lupen-Symbol neben der Listenauswahl kannst du erkannte Pflanzen prüfen, falsche Einträge ersetzen, entfernen und jedem Eintrag einen Biotoptyp zuordnen.</p>
+        <p><b>Foto/Handschrift:</b> Foto mit Kürzeln in ChatGPT hochladen; ChatGPT trägt die aufgelösten Namen in eine Liste ein (inkl. Biotoptyp). Danach hier prüfen und als Excel exportieren.</p>
         <p><b>Problem / Wunsch:</b> Unten rechts kannst du Fehler oder neue Funktionswünsche melden.</p>
       </div>
     </details>
@@ -165,6 +170,22 @@
       <button id="btnProblemSend" type="button" class="primary">Absenden</button>
     </div>
     <div id="problemStatus" class="problem-status"></div>
+  </div>
+</div>
+
+<!-- Liste prüfen/bearbeiten -->
+<div id="listEditModal" class="problem-modal" hidden>
+  <div class="problem-modal-card list-edit-card" role="dialog" aria-modal="true" aria-labelledby="listEditTitle">
+    <button id="btnListEditClose" class="problem-close" type="button" aria-label="Schließen"><svg class="icon"><use href="#i-close"></use></svg></button>
+    <h3 id="listEditTitle">Liste prüfen &amp; bearbeiten</h3>
+    <p class="problem-hint" id="listEditHint">Erkannte Pflanzen prüfen, Biotoptyp zuordnen, falsche Einträge korrigieren oder entfernen.</p>
+    <div class="list-edit-toolbar">
+      <input id="listEditSearch" class="modal-input" type="text" placeholder="Pflanze suchen (hinzufügen oder Eintrag ersetzen) …" autocomplete="off">
+      <input id="listEditBiotop" class="modal-input" type="text" placeholder="Biotoptyp für neue Einträge (z. B. Biotoptyp 1 Wald)" autocomplete="off">
+    </div>
+    <div id="listEditSearchResults" class="list-edit-results"></div>
+    <div id="listEditItems" class="list-edit-items"></div>
+    <div id="listEditStatus" class="problem-status"></div>
   </div>
 </div>
 
