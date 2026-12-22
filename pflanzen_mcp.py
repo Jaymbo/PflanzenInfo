@@ -2524,7 +2524,7 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
         ".ico": "image/x-icon",
         ".txt": "text/plain; charset=utf-8",
     }
-    _STATIC_ALLOWED_FILES = {"index.html", "data/flora_austriaca_full.json"}
+    _STATIC_ALLOWED_FILES = {"index.html", "favicon.svg", "data/flora_austriaca_full.json"}
 
     def _send_bytes(self, status: int, body: bytes, content_type: str,
                     cache: str = "no-cache", head_only: bool = False) -> None:

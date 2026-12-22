@@ -3,7 +3,7 @@ FROM python:3.12-slim
 WORKDIR /app
 
 # Nur die für den Betrieb nötigen Dateien ins Image
-COPY pflanzen_mcp.py index.html ./
+COPY pflanzen_mcp.py index.html favicon.svg ./
 COPY css ./css
 COPY js ./js
 COPY data/flora_austriaca_full.json ./data/flora_austriaca_full.json
