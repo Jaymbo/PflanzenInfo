@@ -39,8 +39,9 @@ const CATEGORIES_BASE_KEYS = new Set(CATEGORIES.map(c => c.key));
 
 // ===== INIT =====
 function init() {
-  // Daten laden - versuche zuerst die große Datenbankdatei zu laden
-  loadPlantsAsync().then(() => loadSharedState()).then(() => {
+  // Datenbank und gemeinsamen Zustand parallel laden (schnellerer Start)
+  Promise.all([loadPlantsAsync(), fetchSharedState()]).then(([, sharedState]) => {
+    applySharedState(sharedState);
     applyStoredImports();
     State.profiles = loadProfiles();
     State.history = loadHistory();
@@ -164,11 +165,14 @@ function applyStoredImports() {
  * benutzerdefinierte Kategorien/Quellen, Kategorie-Werte und Listen.
  * Fehlt die Datei (z.B. rein lokaler Betrieb), läuft die App wie bisher weiter.
  */
-function loadSharedState() {
+function fetchSharedState() {
   return fetch('data/shared_state.json', { cache: 'no-store' })
     .then(r => (r.ok ? r.json() : null))
-    .catch(() => null)
-    .then(state => { applySharedState(state); });
+    .catch(() => null);
+}
+
+function loadSharedState() {
+  return fetchSharedState().then(state => { applySharedState(state); });
 }
 
 function applySharedState(state) {

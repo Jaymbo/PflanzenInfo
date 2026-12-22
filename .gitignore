@@ -33,3 +33,7 @@ shared_data/
 
 data/problems.json
 data/problems.json.lock
+
+# Vorkomprimierte statische Dateien (werden zur Laufzeit erzeugt)
+*.gz
+*.gz.*.tmp

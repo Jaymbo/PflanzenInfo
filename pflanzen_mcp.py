@@ -42,6 +42,7 @@ from __future__ import annotations
 import argparse
 import copy
 import difflib
+import gzip
 import hmac
 import json
 import os
@@ -2527,14 +2528,18 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
     _STATIC_ALLOWED_FILES = {"index.html", "favicon.svg", "data/flora_austriaca_full.json"}
 
     def _send_bytes(self, status: int, body: bytes, content_type: str,
-                    cache: str = "no-cache", head_only: bool = False) -> None:
+                    cache: str = "no-cache", head_only: bool = False,
+                    extra_headers: Optional[Dict[str, str]] = None) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        if status != HTTPStatus.NOT_MODIFIED:
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
-        if not head_only and body:
+        if status != HTTPStatus.NOT_MODIFIED and not head_only and body:
             try:
                 self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError):
@@ -2603,12 +2608,40 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
             self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8", head_only=head_only)
             return
         try:
-            body = target.read_bytes()
+            st = target.stat()
         except OSError:
             self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, b"Error", "text/plain; charset=utf-8", head_only=head_only)
             return
+        etag = '"' + format(st.st_mtime_ns, "x") + "-" + format(st.st_size, "x") + '"'
+        extra = {"ETag": etag, "Vary": "Accept-Encoding"}
+        if (self.headers.get("If-None-Match") or "").strip() == etag:
+            self._send_bytes(HTTPStatus.NOT_MODIFIED, b"", "", cache="no-cache",
+                             head_only=head_only, extra_headers=extra)
+            return
         ctype = self._STATIC_TYPES.get(target.suffix.lower(), "application/octet-stream")
-        self._send_bytes(HTTPStatus.OK, body, ctype, cache="no-cache", head_only=head_only)
+        accept_encoding = (self.headers.get("Accept-Encoding") or "").lower()
+        compressible = target.suffix.lower() in (".json", ".js", ".css", ".html", ".svg", ".txt")
+        body: Optional[bytes] = None
+        if "gzip" in accept_encoding and compressible and st.st_size > 1024:
+            gz_path = target.with_name(target.name + ".gz")
+            try:
+                if not gz_path.is_file() or gz_path.stat().st_mtime_ns < st.st_mtime_ns:
+                    compressed = gzip.compress(target.read_bytes(), compresslevel=6)
+                    tmp = gz_path.with_name(gz_path.name + "." + str(os.getpid()) + ".tmp")
+                    tmp.write_bytes(compressed)
+                    os.replace(tmp, gz_path)
+                body = gz_path.read_bytes()
+                extra["Content-Encoding"] = "gzip"
+            except OSError:
+                body = None
+        if body is None:
+            try:
+                body = target.read_bytes()
+            except OSError:
+                self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, b"Error", "text/plain; charset=utf-8", head_only=head_only)
+                return
+        self._send_bytes(HTTPStatus.OK, body, ctype, cache="no-cache",
+                         head_only=head_only, extra_headers=extra)
 
     def _handle_get_problems(self) -> None:
         """GET /api/problems?status=open|resolved|all – Problemmeldungen lesen."""

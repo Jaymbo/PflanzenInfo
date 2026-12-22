@@ -7,6 +7,7 @@ COPY pflanzen_mcp.py index.html favicon.svg ./
 COPY css ./css
 COPY js ./js
 COPY data/flora_austriaca_full.json ./data/flora_austriaca_full.json
+RUN python3 -c "import gzip, pathlib; p = pathlib.Path('data/flora_austriaca_full.json'); pathlib.Path(str(p) + '.gz').write_bytes(gzip.compress(p.read_bytes(), compresslevel=6))"
 COPY deploy/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
