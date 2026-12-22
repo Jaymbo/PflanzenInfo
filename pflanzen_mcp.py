@@ -1544,6 +1544,9 @@ class PflanzenService:
         missing_note = args.get("missing_note")
         if missing_note is not None and not isinstance(missing_note, str):
             raise ValueError("'missing_note' muss ein Text sein.")
+        folder = args.get("folder") or "core"
+        if folder not in ("core", "more", "archive"):
+            raise ValueError("'folder' muss 'core', 'more' oder 'archive' sein.")
         missing_policy = args.get("missing_policy") or "unknown"
         if missing_policy not in ("unknown", "not_endangered", "custom"):
             raise ValueError("'missing_policy' muss 'unknown', 'not_endangered' oder 'custom' sein.")
@@ -1562,7 +1565,7 @@ class PflanzenService:
             categories = state.setdefault("categories", [])
             existing = next((c for c in categories if isinstance(c, dict) and c.get("key") == key), None)
             cat = {
-                "key": key, "label": label, "group": group, "source": source,
+                "key": key, "label": label, "group": group, "folder": folder, "source": source,
                 "defaultOn": default_on, "description": description[:1000],
                 "missing_policy": missing_policy,
             }

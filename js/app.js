@@ -217,11 +217,14 @@ function applySharedState(state) {
       if (c.description) existing.description = c.description;
       if (c.missing_label) existing.missing_label = c.missing_label;
       if (c.missing_note) existing.missing_note = c.missing_note;
+      if (c.folder) existing.folder = c.folder;
     } else {
+      const folder = c.folder || ((c.group || '').startsWith('Schutz') ? 'core' : 'more');
       CATEGORIES.push({
         key: c.key,
         label: c.label || c.key,
         group: c.group || 'Benutzerdefiniert',
+        folder,
         source: c.source || 'manuell',
         defaultOn: !!c.defaultOn,
         description: c.description || '',
@@ -279,6 +282,8 @@ function applySharedState(state) {
     .map(l => ({
       id: l.id,
       name: l.name || l.id,
+      description: l.description || '',
+      mode: l.mode || 'manual',
       count: Array.isArray(l.items) ? l.items.length : 0,
       updatedAt: l.updatedAt || null,
     }));
@@ -291,13 +296,15 @@ function applySharedState(state) {
 }
 
 function updateListSelect() {
-  const select = document.getElementById('listSelect');
-  if (!select) return;
-  const current = select.value;
-  select.innerHTML = State.lists.map(l =>
-    `<option value="${l.id}">${l.name}${l.count ? ` (${l.count})` : ''}</option>`
-  ).join('');
-  if (current && State.lists.some(l => l.id === current)) select.value = current;
+  // Topbar-Button zeigt die aktive Liste als Kontext (falls geladen)
+  const btn = document.getElementById('btnOpenList');
+  if (!btn) return;
+  const active = (State.lists || []).find(l => l.id === State.activeListId);
+  const label = btn.querySelector('span') || btn;
+  label.textContent = active ? `Liste: ${active.name}` : 'Liste öffnen';
+  btn.title = active
+    ? `Aktive Liste: ${active.name} – klicken zum Öffnen/Wechseln`
+    : 'Liste öffnen, prüfen oder verwalten';
 }
 
 function loadProfiles() {
@@ -326,6 +333,14 @@ function saveHistory() {
 
 // ===== KATEGORIEN =====
 function initCategories() {
+  // Einmalige Migration: alte Spaltenauswahl (mit veralteten Roten Listen) zurücksetzen
+  const CAT_VERSION = '2';
+  if (localStorage.getItem('pflanzenInfo_categoriesVersion') !== CAT_VERSION) {
+    localStorage.removeItem('pflanzenInfo_categoryOrder');
+    localStorage.removeItem('pflanzenInfo_enabledCategories');
+    localStorage.removeItem('pflanzenInfo_hiddenCategories');
+    localStorage.setItem('pflanzenInfo_categoriesVersion', CAT_VERSION);
+  }
   const stored = localStorage.getItem('pflanzenInfo_categoryOrder');
   const storedEnabled = localStorage.getItem('pflanzenInfo_enabledCategories');
 
@@ -573,15 +588,34 @@ function renderCategoryList() {
     catLabel(c).toLowerCase().includes(filter) || c.label.toLowerCase().includes(filter) || c.group.toLowerCase().includes(filter)
   ) : cats;
 
-  container.innerHTML = visibleCats.map(c => `
+  const itemHtml = c => `
     <div class="category-item" draggable="true" data-key="${c.key}">
       <span class="drag-handle">⠿</span>
       <input type="checkbox" id="cat_${c.key}" ${State.enabledCategories.has(c.key) ? 'checked' : ''}>
-      <label for="cat_${c.key}">${escapeHtml(catLabel(c))}</label>
+      <label for="cat_${c.key}" title="${escapeHtml(catLabel(c))}">${escapeHtml(catLabel(c))}</label>
       <span class="cat-group" title="${escapeHtml(SOURCES[c.source]?.name || '')}">${escapeHtml(c.group)}</span>
       <button class="cat-hide" data-hide="${c.key}" title="Kategorie ausblenden (nicht mehr anzeigen)">🗑</button>
-    </div>
-  `).join('');
+    </div>`;
+
+  if (filter) {
+    container.innerHTML = visibleCats.length
+      ? visibleCats.map(itemHtml).join('')
+      : '<div class="empty-hint">Keine Spalte gefunden.</div>';
+  } else {
+    const folders = [
+      { id: 'core', title: 'Kernkategorien', open: true },
+      { id: 'more', title: 'Weitere Infos', open: false },
+      { id: 'archive', title: 'Archiv / veraltet', open: false },
+    ];
+    container.innerHTML = folders.map(f => {
+      const items = visibleCats.filter(c => (c.folder || 'core') === f.id);
+      if (items.length === 0) return '';
+      return `<details class="cat-folder" data-folder="${f.id}"${f.open ? ' open' : ''}>
+        <summary><span>${f.title}</span><span class="cat-folder-count">${items.length}</span></summary>
+        <div class="cat-folder-items">${items.map(itemHtml).join('')}</div>
+      </details>`;
+    }).join('');
+  }
 
   // Checkbox-Handler
   container.querySelectorAll('input[type="checkbox"]').forEach(cb => {
@@ -1176,10 +1210,8 @@ function plantMergeKey(p) {
  * (bzw. für die Standardliste 'ki' fallback auf data/ki_liste.json)
  * und übernimmt die Pflanzen als Auswahl.
  */
-function loadKiList(silent) {
-  const select = document.getElementById('listSelect');
-  const listId = select && select.value ? select.value : 'ki';
-
+function loadListById(listId, silent) {
+  listId = listId || State.activeListId || 'ki';
   fetch('data/shared_state.json', { cache: 'no-store' })
     .then(r => (r.ok ? r.json() : null))
     .then(state => {
@@ -1241,6 +1273,7 @@ function loadKiList(silent) {
         if (!codes.includes(plant.code)) codes.push(plant.code);
       }
       State.selection = codes;
+      updateListSelect();
       addHistoryEntry();
       renderSelection();
       renderTable();
@@ -1259,6 +1292,10 @@ function loadKiList(silent) {
       }
       showToast('Liste konnte nicht geladen werden: ' + err.message, 'err', 5000);
     });
+}
+
+function loadKiList(silent) {
+  return loadListById(State.activeListId || 'ki', silent);
 }
 
 function formatDateTime(iso) {
@@ -1354,8 +1391,8 @@ function setupEventListeners() {
     deleteProfile(val);
   });
 
-  // Liste laden
-  document.getElementById('btnLoadKiList').addEventListener('click', () => loadKiList());
+  // Liste öffnen / verwalten
+  setupListOpening();
 
   // Import / Export
   document.getElementById('btnExport').addEventListener('click', exportDatabase);
@@ -1464,8 +1501,9 @@ function setupListSaving() {
         status.textContent = `Liste „${data.name}“ ${data.status === 'updated' ? 'aktualisiert' : 'gespeichert'} (${data.count} Pflanzen).`;
         status.className = 'problem-status ok';
         return loadSharedState().then(() => {
-          const sel = document.getElementById('listSelect');
-          if (sel) sel.value = data.id;
+          State.activeListId = data.id;
+          updateListSelect();
+          if (State.renderListOpenModal) State.renderListOpenModal();
           setTimeout(close, 1200);
         });
       })
@@ -1476,20 +1514,98 @@ function setupListSaving() {
       .finally(() => { submitBtn.disabled = false; });
   });
 
-  // Ausgewählte Liste löschen
-  const btnDelete = document.getElementById('btnDeleteList');
-  if (btnDelete) {
-    btnDelete.addEventListener('click', () => {
-      const sel = document.getElementById('listSelect');
-      const id = sel ? sel.value : '';
-      if (!id) return;
+}
+
+// ===== LISTE ÖFFNEN / VERWALTEN =====
+function setupListOpening() {
+  const modal = document.getElementById('listOpenModal');
+  if (!modal) return;
+  const itemsEl = document.getElementById('listOpenItems');
+  const statusEl = document.getElementById('listOpenStatus');
+  const openBtn = document.getElementById('btnOpenList');
+  const closeBtn = document.getElementById('btnListOpenClose');
+  const doneBtn = document.getElementById('btnListOpenDone');
+  const saveCurrentBtn = document.getElementById('btnListOpenSaveCurrent');
+  if (!itemsEl || !statusEl) return;
+
+  const setStatus = (msg, cls) => {
+    statusEl.textContent = msg || '';
+    statusEl.className = 'problem-status' + (cls ? ' ' + cls : '');
+  };
+
+  const render = () => {
+    const lists = State.lists || [];
+    if (lists.length === 0) {
+      itemsEl.innerHTML = '<div class="empty-hint">Noch keine Listen vorhanden. Wähle Pflanzen aus und speichere sie als Liste.</div>';
+      return;
+    }
+    itemsEl.innerHTML = lists.map(l => {
+      const active = l.id === State.activeListId;
+      const meta = [];
+      if (l.mode === 'all') meta.push('alle Pflanzen (automatisch)');
+      else meta.push(`${l.count} Pflanze${l.count !== 1 ? 'n' : ''}`);
+      if (l.updatedAt) meta.push('Stand: ' + formatDateTime(l.updatedAt));
+      const desc = l.description ? `<div class="lo-desc">${escapeHtml(l.description)}</div>` : '';
+      const delBtn = l.id === 'ki' ? '' :
+        `<button type="button" class="lo-delete" data-action="delete" data-id="${escapeHtml(l.id)}" title="Liste löschen" aria-label="Liste löschen"><svg class="icon"><use href="#i-trash"></use></svg></button>`;
+      return `
+        <div class="list-open-row${active ? ' active' : ''}" data-id="${escapeHtml(l.id)}">
+          <div class="lo-info">
+            <div class="lo-name">${escapeHtml(l.name)}${active ? ' <span class="lo-badge">Aktiv</span>' : ''}</div>
+            <div class="lo-meta">${escapeHtml(meta.join(' · '))}</div>
+            ${desc}
+          </div>
+          <div class="lo-actions">
+            <button type="button" class="lo-open" data-action="open" data-id="${escapeHtml(l.id)}" title="Liste in die Auswahl laden"><svg class="icon"><use href="#i-spark"></use></svg>Öffnen</button>
+            <button type="button" data-action="edit" data-id="${escapeHtml(l.id)}" title="Pflanzen prüfen, Biotoptyp zuordnen"><svg class="icon"><use href="#i-edit"></use></svg>Prüfen</button>
+            ${delBtn}
+          </div>
+        </div>`;
+    }).join('');
+  };
+  State.renderListOpenModal = render;
+
+  const close = () => { modal.hidden = true; };
+  const open = () => {
+    setStatus('');
+    render();
+    modal.hidden = false;
+  };
+
+  if (openBtn) openBtn.addEventListener('click', () => open());
+  if (closeBtn) closeBtn.addEventListener('click', close);
+  if (doneBtn) doneBtn.addEventListener('click', close);
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.hidden) close(); });
+
+  if (saveCurrentBtn) {
+    saveCurrentBtn.addEventListener('click', () => {
+      close();
+      const btnSave = document.getElementById('btnSaveList');
+      if (btnSave) btnSave.click();
+    });
+  }
+
+  itemsEl.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    const id = btn.dataset.id;
+    const action = btn.dataset.action;
+    const entry = (State.lists || []).find(l => l.id === id);
+    const label = entry ? entry.name : id;
+    if (action === 'open') {
+      close();
+      loadListById(id);
+    } else if (action === 'edit') {
+      close();
+      if (State.openListEdit) State.openListEdit(id);
+    } else if (action === 'delete') {
       if (id === 'ki') {
-        alert('Die Standardliste kann nicht gelöscht werden.');
+        setStatus('Die Standardliste kann nicht gelöscht werden.', 'err');
         return;
       }
-      const entry = (State.lists || []).find(l => l.id === id);
-      const label = entry ? entry.name : id;
       if (!confirm(`Liste „${label}“ wirklich löschen?`)) return;
+      setStatus('Wird gelöscht …');
       fetch('/api/lists/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1499,14 +1615,16 @@ function setupListSaving() {
         .then(({ ok, data }) => {
           if (!ok || !data.ok) throw new Error(data.error || 'Löschen fehlgeschlagen');
           return loadSharedState().then(() => {
-            const s2 = document.getElementById('listSelect');
-            if (s2) s2.value = 'ki';
+            if (State.activeListId === id) State.activeListId = null;
+            updateListSelect();
+            render();
+            setStatus(`Liste „${label}“ gelöscht.`, 'ok');
             showToast(`Liste „${label}“ wurde gelöscht.`, 'ok');
           });
         })
-        .catch(err => showToast('Löschen fehlgeschlagen: ' + err.message, 'err', 5000));
-    });
-  }
+        .catch(err => setStatus('Fehler: ' + err.message, 'err'));
+    }
+  });
 }
 
 // ===== NEUE PFLANZE HINZUFÜGEN =====
@@ -1622,9 +1740,7 @@ function setupListEditing() {
     return loadSharedState()
       .then(() => {
         if (State.activeListId === id) {
-          const sel = document.getElementById('listSelect');
-          if (sel) sel.value = id;
-          return loadKiList(true);
+          return loadListById(id, true);
         }
       })
       .catch(() => {});
@@ -1696,9 +1812,8 @@ function setupListEditing() {
     })
     .catch(err => setStatus('Fehler: ' + err.message, 'err'));
 
-  const open = () => {
-    const sel = document.getElementById('listSelect');
-    const listId = sel && sel.value ? sel.value : 'ki';
+  const open = (listIdArg) => {
+    const listId = typeof listIdArg === 'string' && listIdArg ? listIdArg : (State.activeListId || 'ki');
     State.listEdit = { listId, items: [], replaceIndex: null };
     searchEl.value = '';
     biotopEl.value = '';
@@ -1709,7 +1824,8 @@ function setupListEditing() {
     searchEl.focus();
   };
 
-  if (openBtn) openBtn.addEventListener('click', open);
+  State.openListEdit = open;
+  if (openBtn) openBtn.addEventListener('click', () => open());
   if (closeBtn) closeBtn.addEventListener('click', close);
   if (doneBtn) doneBtn.addEventListener('click', close);
   modal.addEventListener('click', (e) => { if (e.target === modal) close(); });

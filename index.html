@@ -37,13 +37,7 @@
 <header id="topbar">
   <div class="brand"><img src="favicon.svg" alt="" class="brand-logo"><span>PflanzenInfo</span></div>
   <div class="topbar-actions">
-    <div class="list-workflow" title="Liste auswählen, laden und prüfen">
-      <label class="topbar-label" for="listSelect">Liste</label>
-      <select id="listSelect"></select>
-      <button id="btnLoadKiList" class="topbar-primary" title="Ausgewählte Liste in die Auswahl laden"><svg class="icon"><use href="#i-spark"></use></svg><span>Laden</span></button>
-      <button id="btnEditList" class="topbar-btn" title="Ausgewählte Liste prüfen: Pflanzen ersetzen/entfernen, Biotoptyp zuordnen"><svg class="icon"><use href="#i-edit"></use></svg><span>Prüfen</span></button>
-      <button id="btnDeleteList" class="topbar-icon danger" title="Ausgewählte Liste löschen" aria-label="Ausgewählte Liste löschen"><svg class="icon"><use href="#i-trash"></use></svg></button>
-    </div>
+    <button id="btnOpenList" class="topbar-primary" title="Liste öffnen, prüfen oder verwalten"><svg class="icon"><use href="#i-list"></use></svg><span>Liste öffnen</span></button>
     <span class="topbar-divider" aria-hidden="true"></span>
     <details class="topbar-menu" id="dataMenu">
       <summary title="Datenbank importieren/exportieren"><svg class="icon"><use href="#i-export"></use></svg><span>Daten</span></summary>
@@ -57,8 +51,8 @@
       <div class="help-content">
         <h4>Ablauf</h4>
         <ol class="help-steps">
-          <li><b>Liste:</b> Oben Liste auswählen → <b>Laden</b> (oder links Pflanzen suchen und anklicken).</li>
-          <li><b>Prüfen:</b> Oben <b>Prüfen</b> öffnet die Listenprüfung: erkannte Arten kontrollieren, ersetzen, entfernen und Biotoptyp zuordnen.</li>
+          <li><b>Liste:</b> Oben <b>Liste öffnen</b> → Liste laden (oder links Pflanzen suchen und anklicken).</li>
+          <li><b>Prüfen:</b> In „Liste öffnen“ bei einer Liste <b>Prüfen</b> wählen: erkannte Arten kontrollieren, ersetzen, entfernen und Biotoptyp zuordnen.</li>
           <li><b>Profil:</b> Rechts ein Berichtsprofil wählen (Tirol, Vorarlberg, Salzburg, Kärnten, Österreich) oder Spalten frei anhaken.</li>
           <li><b>Export:</b> In der Ergebnistabelle <b>Excel</b> (ein Tabellenblatt pro Biotoptyp), <b>CSV</b> oder <b>Kopieren</b> (für Word).</li>
         </ol>
@@ -199,8 +193,24 @@
   </div>
 </div>
 
+<!-- Liste öffnen -->
+<div id="listOpenModal" class="problem-modal modal-center" hidden>
+  <div class="problem-modal-card list-open-card" role="dialog" aria-modal="true" aria-labelledby="listOpenTitle">
+    <button id="btnListOpenClose" class="problem-close" type="button" aria-label="Schließen"><svg class="icon"><use href="#i-close"></use></svg></button>
+    <h3 id="listOpenTitle">Liste öffnen</h3>
+    <p class="problem-hint">Liste in die Auswahl laden, prüfen (Pflanzen/Biotoptyp) oder löschen. Alle Listen sind für alle Nutzer sichtbar.</p>
+    <div id="listOpenItems" class="list-open-items"></div>
+    <div class="problem-actions list-open-footer">
+      <button id="btnListOpenSaveCurrent" type="button"><svg class="icon"><use href="#i-save"></use></svg>Aktuelle Auswahl als Liste speichern</button>
+      <span style="flex:1"></span>
+      <button id="btnListOpenDone" type="button" class="primary">Schließen</button>
+    </div>
+    <div id="listOpenStatus" class="problem-status"></div>
+  </div>
+</div>
+
 <!-- Liste prüfen/bearbeiten -->
-<div id="listEditModal" class="problem-modal" hidden>
+<div id="listEditModal" class="problem-modal modal-center" hidden>
   <div class="problem-modal-card list-edit-card" role="dialog" aria-modal="true" aria-labelledby="listEditTitle">
     <button id="btnListEditClose" class="problem-close" type="button" aria-label="Schließen"><svg class="icon"><use href="#i-close"></use></svg></button>
     <h3 id="listEditTitle">Liste prüfen &amp; bearbeiten</h3>
