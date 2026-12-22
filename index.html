@@ -9,26 +9,49 @@
 </head>
 <body>
 
+<!-- SVG-Icon-Sprite -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.5-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="4" cy="6" r="1.5" fill="currentColor"/><circle cx="4" cy="12" r="1.5" fill="currentColor"/><circle cx="4" cy="18" r="1.5" fill="currentColor"/></symbol>
+  <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 9h18M3 14h18M9 4v16" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M4 12h6M14 12h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="7" r="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="8" cy="12" r="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="17" r="2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M8 4v5h7V4M8 20v-6h8v6" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 8v4l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-import" viewBox="0 0 24 24"><path d="M12 4v11M8 11l4 4 4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 16V5M8 9l4-4 4 4M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M14 3v4h4M9 12h6M9 16h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z" fill="currentColor"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9.5 9a2.5 2.5 0 115 .5c0 1.5-2.5 2-2.5 3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="17" r="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-bug" viewBox="0 0 24 24"><rect x="8" y="7" width="8" height="12" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11H4M20 11h-4M8 15H4M20 15h-4M9 7l-1-3M15 7l1-3M12 7v12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V6a2 2 0 00-2-2H6a2 2 0 00-2 2v8a2 2 0 002 2h2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v6M14 11v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 7L4 12l5 5M4 12h10a5 5 0 015 5v1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+</svg>
+
 <!-- ===== TOP BAR ===== -->
 <header id="topbar">
-  <div class="brand">🌿 PflanzenInfo</div>
+  <div class="brand"><img src="favicon.svg" alt="" class="brand-logo"><span>PflanzenInfo</span></div>
   <div class="topbar-actions">
-    <button id="btnImport" title="Pflanzendatenbank importieren (JSON)">📥 Import</button>
-    <button id="btnExport" title="Pflanzendatenbank exportieren (JSON)">📤 Export</button>
-    <button id="btnExportCsv" title="Tabelle als CSV exportieren">📄 CSV</button>
-    <select id="listSelect" title="Liste auswählen" style="padding:4px 6px;border-radius:4px;border:1px solid #c8d0c8;background:#fff;font-size:12px;"></select>
-    <button id="btnLoadKiList" title="Ausgewählte Pflanzenliste laden">🤖 Liste laden</button>
+    <button id="btnImport" title="Pflanzendatenbank importieren (JSON)"><svg class="icon"><use href="#i-import"></use></svg><span>Import</span></button>
+    <button id="btnExport" title="Pflanzendatenbank exportieren (JSON)"><svg class="icon"><use href="#i-export"></use></svg><span>Export</span></button>
+    <button id="btnExportCsv" title="Tabelle als CSV exportieren"><svg class="icon"><use href="#i-file"></use></svg><span>CSV</span></button>
+    <span class="topbar-divider" aria-hidden="true"></span>
+    <label class="topbar-label" for="listSelect">Liste</label>
+    <select id="listSelect" title="Liste auswählen"></select>
+    <button id="btnLoadKiList" class="topbar-primary" title="Ausgewählte Pflanzenliste laden"><svg class="icon"><use href="#i-spark"></use></svg><span>Liste laden</span></button>
     <details class="help-dropdown">
-      <summary>❔ Hilfe</summary>
+      <summary><svg class="icon"><use href="#i-help"></use></svg><span>Hilfe</span></summary>
       <div class="help-content">
         <p><b>Suche:</b> 3 Buchstaben Gattung + 3 Buchstaben Art (z.B. <code>Pruavi</code> für <i>Prunus avium</i>) oder Volltextsuche.</p>
         <p><b>Auswahl:</b> Pflanzen anklicken, um sie zur Liste hinzuzufügen.</p>
         <p><b>Kategorien:</b> Spalten an/aus, Reihenfolge per Drag &amp; Drop ändern.</p>
         <p><b>Profile:</b> Aktuelle Kategoriekonfiguration speichern/laden.</p>
-        <p><b>Kopieren:</b> "Tabelle kopieren" → in Word mit Strg+V einfügen.</p>
+        <p><b>Kopieren:</b> „Tabelle kopieren“ → in Word mit Strg+V einfügen.</p>
         <p><b>Verlauf:</b> Letzte Auswahlen werden automatisch gespeichert.</p>
         <p><b>Liste laden:</b> Lädt die in der Auswahlbox gewählte gemeinsame Pflanzenliste (verwaltet vom MCP-Server <code>pflanzen_mcp.py</code>, gespeichert in <code>data/shared_state.json</code>) in die Auswahl. Die bisherige Auswahl wird ersetzt.</p>
-        <p><b>Kategorien ausblenden:</b> Über das 🗑-Symbol lassen sich nicht benötigte Kategorien dauerhaft ausblenden. Mit „↩ Einblenden“ holt man sie zurück.</p>
+        <p><b>Kategorien ausblenden:</b> Über das Papierkorb-Symbol lassen sich nicht benötigte Kategorien dauerhaft ausblenden. Mit „Einblenden“ holt man sie zurück.</p>
+        <p><b>Problem / Wunsch:</b> Unten rechts kannst du Fehler oder neue Funktionswünsche melden.</p>
       </div>
     </details>
   </div>
@@ -40,11 +63,11 @@
   <!-- LINKE SPALTE: Suche + Ergebnisse -->
   <section id="left-panel">
     <div class="panel-header">
-      <h2>🔍 Pflanzensuche</h2>
+      <h2><svg class="icon"><use href="#i-search"></use></svg>Pflanzensuche</h2>
     </div>
     <div class="search-box">
       <input type="text" id="searchInput" placeholder="Code (z.B. Pruavi) oder Name…" autocomplete="off">
-      <button id="btnClearSearch" title="Suche zurücksetzen">✕</button>
+      <button id="btnClearSearch" title="Suche zurücksetzen" aria-label="Suche zurücksetzen"><svg class="icon"><use href="#i-close"></use></svg></button>
     </div>
     <div id="search-hint" class="search-hint">
       Tipp: 3 Buchstaben Gattung + 3 Buchstaben Art, z.B. <code>Pruavi</code> = Prunus avium
@@ -55,9 +78,9 @@
   <!-- MITTLERE SPALTE: Ausgewählte Pflanzen + Tabelle -->
   <section id="center-panel">
     <div class="panel-header">
-      <h2>📋 Ausgewählte Pflanzen</h2>
+      <h2><svg class="icon"><use href="#i-list"></use></svg>Ausgewählte Pflanzen</h2>
       <div class="panel-actions">
-        <span id="selectionCount">0 Pflanzen</span>
+        <span id="selectionCount" class="count-badge">0 Pflanzen</span>
         <button id="btnClearSelection" title="Alle entfernen">Alle leeren</button>
       </div>
     </div>
@@ -67,9 +90,9 @@
 
     <div class="table-section">
       <div class="panel-header">
-        <h2>📊 Ergebnistabelle</h2>
+        <h2><svg class="icon"><use href="#i-table"></use></svg>Ergebnistabelle</h2>
         <div class="panel-actions">
-          <button id="btnCopyTable" class="copy-btn" title="Tabelle in Zwischenablage kopieren (für Word)">📋 Tabelle kopieren</button>
+          <button id="btnCopyTable" class="copy-btn" title="Tabelle in Zwischenablage kopieren (für Word)"><svg class="icon"><use href="#i-copy"></use></svg>Tabelle kopieren</button>
           <button id="btnCopyTsv" title="Als Tab-getrennt kopieren (Alternative)">TSV kopieren</button>
         </div>
       </div>
@@ -80,9 +103,9 @@
   <!-- RECHTE SPALTE: Kategorien + Profile + Verlauf -->
   <section id="right-panel">
     <div class="panel-header">
-      <h2>⚙️ Kategorien / Spalten</h2>
+      <h2><svg class="icon"><use href="#i-sliders"></use></svg>Kategorien / Spalten</h2>
       <div class="panel-actions">
-        <button id="btnShowHiddenCategories" title="Ausgeblendete Kategorien wieder anzeigen" style="display:none">↩ Einblenden</button>
+        <button id="btnShowHiddenCategories" title="Ausgeblendete Kategorien wieder anzeigen" style="display:none"><svg class="icon"><use href="#i-undo"></use></svg>Einblenden</button>
         <button id="btnAllCategories" title="Alle an">Alle</button>
         <button id="btnNoCategories" title="Alle aus">Keine</button>
       </div>
@@ -94,20 +117,20 @@
 
     <!-- Profile -->
     <div class="sub-section">
-      <h3>💾 Kategorie-Profile</h3>
+      <h3><svg class="icon"><use href="#i-save"></use></svg>Kategorie-Profile</h3>
       <div class="profile-bar">
         <input type="text" id="profileName" placeholder="Profilname…" list="profileList">
         <datalist id="profileList"></datalist>
-        <button id="btnSaveProfile">Speichern</button>
-        <button id="btnLoadProfile">Laden</button>
-        <button id="btnDeleteProfile">🗑</button>
+        <button id="btnSaveProfile" title="Profil speichern">Speichern</button>
+        <button id="btnLoadProfile" title="Profil laden">Laden</button>
+        <button id="btnDeleteProfile" title="Profil löschen" aria-label="Profil löschen"><svg class="icon"><use href="#i-trash"></use></svg></button>
       </div>
       <div id="profileInfo" class="profile-info"></div>
     </div>
 
     <!-- Verlauf -->
     <div class="sub-section">
-      <h3>🕘 Verlauf</h3>
+      <h3><svg class="icon"><use href="#i-history"></use></svg>Verlauf</h3>
       <div id="historyList" class="history-list"></div>
     </div>
 
@@ -119,9 +142,10 @@
 <input type="file" id="fileInput" accept=".json" style="display:none">
 
 <!-- Problemmeldung (unten rechts) -->
-<button id="btnReportProblem" class="problem-fab" type="button" title="Problem oder Wunsch melden">🐞 Problem / Wunsch melden</button>
+<button id="btnReportProblem" class="problem-fab" type="button" title="Problem oder Wunsch melden"><svg class="icon"><use href="#i-bug"></use></svg><span>Problem / Wunsch melden</span></button>
 <div id="problemModal" class="problem-modal" hidden>
   <div class="problem-modal-card" role="dialog" aria-modal="true" aria-labelledby="problemModalTitle">
+    <button id="btnProblemClose" class="problem-close" type="button" aria-label="Schließen"><svg class="icon"><use href="#i-close"></use></svg></button>
     <h3 id="problemModalTitle">Problem oder Wunsch melden</h3>
     <p class="problem-hint">Beschreibe kurz ein Problem oder einen Wunsch (neue Funktion, Datenquelle, Darstellung …). Die Meldung wird automatisch weitergegeben.</p>
     <select id="problemKind" class="problem-kind">

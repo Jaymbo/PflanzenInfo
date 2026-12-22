@@ -782,7 +782,7 @@ class PflanzenService:
             ts = now_iso()
             lst = {
                 "id": list_id,
-                "name": name or ("KI-Liste" if list_id == DEFAULT_LIST_ID else list_id),
+                "name": name or ("Standardliste" if list_id == DEFAULT_LIST_ID else list_id),
                 "description": "",
                 "mode": "manual",
                 "auto_add_new": False,
@@ -822,7 +822,7 @@ class PflanzenService:
         if DEFAULT_LIST_ID not in lists:
             legacy = self.list_mirror.load() if self.list_file.is_file() else {"items": [], "updatedAt": None}
             result.append({
-                "id": DEFAULT_LIST_ID, "name": "KI-Liste", "description": "",
+                "id": DEFAULT_LIST_ID, "name": "Standardliste", "description": "",
                 "mode": "manual", "auto_add_new": False,
                 "count": len(legacy["items"]), "updatedAt": legacy.get("updatedAt"),
             })
@@ -883,7 +883,7 @@ class PflanzenService:
             if list_id == DEFAULT_LIST_ID:
                 legacy = self.list_mirror.load() if self.list_file.is_file() else {"items": [], "updatedAt": None}
                 return {
-                    "list": list_id, "name": "KI-Liste", "count": len(legacy["items"]),
+                    "list": list_id, "name": "Standardliste", "count": len(legacy["items"]),
                     "updatedAt": legacy.get("updatedAt"), "items": legacy["items"],
                 }
             raise ValueError(f"Liste '{list_id}' nicht gefunden.")

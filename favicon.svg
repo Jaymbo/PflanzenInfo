@@ -1,4 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="12" fill="#eef7ee"/>
-  <text x="32" y="47" font-size="42" text-anchor="middle" font-family="'Noto Color Emoji','Apple Color Emoji','Segoe UI Emoji','Segoe UI Symbol',sans-serif">🌿</text>
+  <rect width="64" height="64" rx="14" fill="#e8f5e9"/>
+  <path d="M32 54C32 42 32 30 32 15" fill="none" stroke="#2e7d32" stroke-width="3.4" stroke-linecap="round"/>
+  <path d="M32 30C22 30 14 24 12 13C22 12 30 18 32 28Z" fill="#43a047"/>
+  <path d="M32 39C42 39 50 33 52 22C42 21 34 27 32 37Z" fill="#66bb6a"/>
+  <path d="M32 47C24 47 17 42 15 33C23 32 30 37 32 45Z" fill="#2e7d32"/>
 </svg>

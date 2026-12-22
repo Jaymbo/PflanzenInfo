@@ -241,7 +241,7 @@ function applySharedState(state) {
       updatedAt: l.updatedAt || null,
     }));
   if (!lists.some(l => l.id === 'ki')) {
-    lists.unshift({ id: 'ki', name: 'KI-Liste', count: 0, updatedAt: null });
+    lists.unshift({ id: 'ki', name: 'Standardliste', count: 0, updatedAt: null });
   }
   lists.sort((a, b) => (a.id === 'ki' ? -1 : b.id === 'ki' ? 1 : a.name.localeCompare(b.name, 'de')));
   State.lists = lists;
@@ -735,7 +735,7 @@ function renderSourceLegend() {
 
   const legend = document.createElement('div');
   legend.id = 'sourceLegend';
-  legend.style.cssText = 'padding: 8px 10px; font-size: 11px; color: #5a6a5a; border-top: 1px solid #c8d0c8; margin-top: 4px; flex-shrink: 0;';
+  legend.className = 'source-legend';
   legend.innerHTML = '<b>Quellen:</b> ' + [...usedSources].map(id => {
     const s = SOURCES[id];
     if (!s) return id;
@@ -1030,7 +1030,7 @@ function loadKiList() {
           .then(data => ({
             items: Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : []),
             updatedAt: data && data.updatedAt,
-            name: 'KI-Liste',
+            name: 'Standardliste',
           }));
       }
       throw new Error('Liste nicht gefunden: ' + listId);
@@ -1198,6 +1198,7 @@ function setupProblemReporting() {
   const status = document.getElementById('problemStatus');
   const sendBtn = document.getElementById('btnProblemSend');
   const cancelBtn = document.getElementById('btnProblemCancel');
+  const closeBtn = document.getElementById('btnProblemClose');
   if (!fab || !modal || !text || !status || !sendBtn || !cancelBtn) return;
 
   const open = () => {
@@ -1210,6 +1211,7 @@ function setupProblemReporting() {
 
   fab.addEventListener('click', open);
   cancelBtn.addEventListener('click', close);
+  if (closeBtn) closeBtn.addEventListener('click', close);
   modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !modal.hidden) close();
