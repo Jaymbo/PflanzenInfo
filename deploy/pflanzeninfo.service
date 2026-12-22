@@ -1,0 +1,17 @@
+# Beispiel: systemd-User-Service für server2 (Pfad ggf. anpassen)
+# Aktivieren: cp deploy/pflanzeninfo.service ~/.config/systemd/user/
+#             systemctl --user daemon-reload && systemctl --user enable --now pflanzeninfo
+[Unit]
+Description=PflanzenInfo Web-App + MCP-Server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/pflanzeninfo
+Environment=PFLANZEN_MCP_PATH=/mcp
+ExecStart=/usr/bin/python3 %h/pflanzeninfo/pflanzen_mcp.py --http --host 127.0.0.1 --port 8766 --path ${PFLANZEN_MCP_PATH} --state-file %h/pflanzeninfo/data/shared_state.json --list-file %h/pflanzeninfo/data/ki_liste.json --static-dir %h/pflanzeninfo
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -22,8 +22,13 @@ Transporte:
 
 Optionale Argumente (v.a. für Tests):
     --data-file <pfad>   Pflanzen-Datenbank (Standard: data/flora_austriaca_full.json)
-    --list-file <pfad>   KI-Liste (Standard: data/ki_liste.json,
+    --list-file <pfad>   Standardliste 'ki' als Spiegel (Standard: data/ki_liste.json,
                          oder Umgebungsvariable PFLANZEN_LIST_FILE)
+    --state-file <pfad>  Gemeinsamer Zustand: zusätzliche Pflanzen, Kategorien,
+                         Werte und Listen (Standard: data/shared_state.json,
+                         oder Umgebungsvariable PFLANZEN_STATE_FILE)
+    --static-dir <pfad>  Ordner der Web-App für den HTTP-Modus (Standard: Projektordner)
+    --no-static          Keine Web-App über den HTTP-Server ausliefern
     --http               Streamable-HTTP-Transport statt stdio
     --host / --port      Adresse des HTTP-Servers (Standard: 127.0.0.1:8766)
     --path               MCP-Endpunkt (Standard: /mcp)
@@ -35,6 +40,7 @@ Optionale Argumente (v.a. für Tests):
 from __future__ import annotations
 
 import argparse
+import copy
 import difflib
 import hmac
 import json
@@ -44,17 +50,24 @@ import ssl
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
+
+try:  # Datei-Lock zwischen mehreren Prozessen (Linux/macOS); Windows: nur Thread-Lock
+    import fcntl  # type: ignore
+except ImportError:  # pragma: no cover
+    fcntl = None
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_FILE = BASE_DIR / "data" / "flora_austriaca_full.json"
 DEFAULT_LIST_FILE = BASE_DIR / "data" / "ki_liste.json"
+DEFAULT_STATE_FILE = BASE_DIR / "data" / "shared_state.json"
 # Unterstützte MCP-Protokollversionen (neueste zuerst). Die Tools dieses
 # Servers nutzen nur Basisfunktionen, die in allen diesen Revisionen gleich
 # funktionieren. Beim initialize wird die Version des Clients übernommen,
@@ -69,21 +82,32 @@ DEFAULT_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
 MAX_LIST_ENTRIES = 1000
 MAX_NAME_LENGTH = 200
 MAX_CANDIDATES = 5
+MAX_PLANTS_PER_CALL = 500
+MAX_VALUES_PER_CALL = 5000
 DEFAULT_HTTP_HOST = "127.0.0.1"
 DEFAULT_HTTP_PORT = 8766
 DEFAULT_HTTP_PATH = "/mcp"
-MAX_HTTP_BODY_BYTES = 1_000_000
+MAX_HTTP_BODY_BYTES = 5_000_000
 LOCAL_ORIGIN_HOSTS = ("localhost", "127.0.0.1", "::1")
+DEFAULT_LIST_ID = "ki"
+CATEGORY_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{1,60}$")
 
 SERVER_INSTRUCTIONS = (
-    "PflanzenInfo: Pflanzen aus handschriftlichen Notizen oder Textlisten in "
-    "die KI-Liste der PflanzenInfo-App eintragen. Workflow: (1) Namen mit "
-    "pflanzen_add_names übergeben (clear_existing=true ersetzt die Liste). "
-    "(2) Bei 'ambiguous' beim Nutzer nachfragen und die gewählte Pflanze mit "
-    "pflanzen_add_codes (Code oder EDV-Code) eindeutig eintragen; bei "
-    "'not_found' mit pflanzen_search suchen oder den Namen erfragen. "
-    "(3) Nicht raten. Die Liste wird in der App über '🤖 KI-Liste laden' "
-    "angezeigt."
+    "PflanzenInfo: Gemeinsame Pflanzen-Datenbank und Listen (alle Aenderungen "
+    "sind fuer alle Nutzer sichtbar). Werkzeuge: pflanzen_search/pflanzen_get "
+    "zum Nachschlagen; pflanzen_add_names/pflanzen_add_codes/pflanzen_remove_codes/"
+    "pflanzen_clear_list fuer Listen (Standardliste 'ki', optional list=<id>); "
+    "pflanzen_list_create/pflanzen_list_list/pflanzen_list_delete fuer eigene "
+    "Listen; pflanzen_add_plants fuer neue Pflanzen in der Datenbank; "
+    "pflanzen_add_category + pflanzen_set_values, um neue Kategorien/Spalten "
+    "(z.B. 'Rote Liste AT 2017' aus einem PDF) anzulegen und Werte fuer Pflanzen "
+    "zu setzen; pflanzen_get_values/pflanzen_info zum Pruefen. Workflow: Namen "
+    "mit pflanzen_add_names uebergeben (clear_existing=true ersetzt die Liste); "
+    "bei 'ambiguous' nachfragen und mit pflanzen_add_codes eindeutig eintragen; "
+    "bei 'not_found' mit pflanzen_search suchen oder den Namen erfragen. Nicht "
+    "raten. Neue Kategorien zuerst mit pflanzen_add_category anlegen, dann Werte "
+    "mit pflanzen_set_values setzen (Schluessel: Code, EDV-Code oder "
+    "wissenschaftlicher Name)."
 )
 
 
@@ -151,17 +175,182 @@ def validate_string_list(value: Any, field: str, max_items: int) -> List[str]:
     return result
 
 
+def plant_key(plant: Dict[str, Any]) -> str:
+    """Eindeutiger Pflanzenschlüssel (wie plantMergeKey in js/app.js)."""
+    edv = str(plant.get("edvCode") or "").strip()
+    if edv:
+        return "edv:" + edv
+    return "code:" + str(plant.get("code") or "") + "|" + str(plant.get("scientificName") or "")
+
+
+def slugify_key(text: str) -> str:
+    """Erzeugt einen gültigen Kategorie-/Listen-Schlüssel aus einem Text."""
+    s = normalize_text(text).replace(" ", "_")
+    s = re.sub(r"_+", "_", s).strip("_")
+    if not s or not s[0].isalpha():
+        s = "kat_" + s
+    return s[:60]
+
+
+def parse_js_keys(filename: str, pattern: str) -> List[str]:
+    """Liest Schlüssel aus einer JS-Datei (z.B. CATEGORIES/SOURCES)."""
+    path = BASE_DIR / "js" / filename
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return re.findall(pattern, text)
+
+
+_BASE_CATEGORY_KEYS: Optional[set] = None
+_BASE_SOURCE_KEYS: Optional[set] = None
+
+
+def base_category_keys() -> set:
+    global _BASE_CATEGORY_KEYS
+    if _BASE_CATEGORY_KEYS is None:
+        _BASE_CATEGORY_KEYS = set(parse_js_keys("categories.js", r'key:\s*"([^"]+)"'))
+    return _BASE_CATEGORY_KEYS
+
+
+def base_source_keys() -> set:
+    global _BASE_SOURCE_KEYS
+    if _BASE_SOURCE_KEYS is None:
+        _BASE_SOURCE_KEYS = set(parse_js_keys("sources.js", r'^\s{2}([A-Za-z0-9_]+):\s*\{'))
+    return _BASE_SOURCE_KEYS
+
+
+class SharedStore:
+    """Gemeinsamer, persistenter Zustand (Pflanzen, Kategorien, Werte, Listen).
+
+    Wird als JSON-Datei atomar geschrieben. Ein Thread-Lock schützt parallele
+    Anfragen im selben Prozess, fcntl.flock zusätzlich mehrere Prozesse.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.RLock()
+
+    @staticmethod
+    def empty_state() -> Dict[str, Any]:
+        return {
+            "version": 1,
+            "updatedAt": None,
+            "plants": [],
+            "categories": [],
+            "sources": {},
+            "values": {},
+            "lists": {},
+        }
+
+    def load(self) -> Dict[str, Any]:
+        if not self.path.is_file():
+            return self.empty_state()
+        try:
+            with self.path.open("r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError) as err:
+            raise ValueError(f"Gemeinsamer Zustand konnte nicht gelesen werden: {err}")
+        if not isinstance(data, dict):
+            raise ValueError("Gemeinsamer Zustand hat ungültiges Format.")
+        state = self.empty_state()
+        state.update(data)
+        for key, typ in (("plants", list), ("categories", list), ("sources", dict),
+                         ("values", dict), ("lists", dict)):
+            if not isinstance(state.get(key), typ):
+                state[key] = typ()
+        return state
+
+    def save(self, state: Dict[str, Any]) -> str:
+        updated_at = now_iso()
+        state["updatedAt"] = updated_at
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".shared_state_", suffix=".tmp", dir=str(self.path.parent)
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(state, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+            try:
+                os.chmod(tmp_name, 0o644)
+            except OSError:
+                pass
+            os.replace(tmp_name, self.path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        return updated_at
+
+    def update(self, fn):
+        """Führt fn(state) unter Lock aus, speichert und gibt fn-Ergebnis zurück."""
+        with self._lock:
+            lock_fh = None
+            try:
+                if fcntl is not None:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    lock_path = self.path.with_name(self.path.name + ".lock")
+                    lock_fh = open(lock_path, "a+")
+                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+                state = self.load()
+                result = fn(state)
+                self.save(state)
+                return result
+            finally:
+                if lock_fh is not None:
+                    try:
+                        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                    lock_fh.close()
+
+    def signature(self) -> Tuple[int, int]:
+        try:
+            st = self.path.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return (0, 0)
+
+
 class PlantDatabase:
     """Lädt flora_austriaca_full.json einmal und stellt Suche/Auflösung bereit."""
 
-    def __init__(self, data_file: Path) -> None:
+    def __init__(self, data_file: Path, overlay_state: Optional[Dict[str, Any]] = None) -> None:
         if not data_file.is_file():
             raise FileNotFoundError(f"Pflanzendatenbank nicht gefunden: {data_file}")
         with data_file.open("r", encoding="utf-8") as fh:
             plants = json.load(fh)
         if not isinstance(plants, list):
             raise ValueError("Pflanzendatenbank hat ungültiges Format (Liste erwartet).")
-        self.plants: List[Dict[str, Any]] = [p for p in plants if isinstance(p, dict)]
+        plants = [p for p in plants if isinstance(p, dict)]
+
+        # Overlay: ergänzte/geänderte Pflanzen und Werte benutzerdefinierter Kategorien
+        if overlay_state:
+            by_key = {plant_key(p): p for p in plants}
+            for extra in overlay_state.get("plants") or []:
+                if not isinstance(extra, dict) or not extra.get("scientificName"):
+                    continue
+                key = plant_key(extra)
+                if key in by_key:
+                    merged = dict(by_key[key])
+                    merged.update(extra)
+                    by_key[key] = merged
+                else:
+                    by_key[key] = dict(extra)
+            plants = list(by_key.values())
+            values = overlay_state.get("values") or {}
+            for cat_key, mapping in values.items():
+                if not isinstance(mapping, dict):
+                    continue
+                for p in plants:
+                    key = plant_key(p)
+                    if key in mapping:
+                        p[cat_key] = mapping[key]
+
+        self.plants: List[Dict[str, Any]] = plants
 
         self._by_code: Dict[str, List[Dict[str, Any]]] = {}
         self._by_edv: Dict[str, Dict[str, Any]] = {}
@@ -414,8 +603,8 @@ class ListStore:
         items = [it for it in data["items"] if isinstance(it, dict) and it.get("code")]
         return {"updatedAt": data.get("updatedAt"), "items": items}
 
-    def save(self, items: List[Dict[str, Any]]) -> str:
-        updated_at = now_iso()
+    def save(self, items: List[Dict[str, Any]], updated_at: Optional[str] = None) -> str:
+        updated_at = updated_at or now_iso()
         payload = {"updatedAt": updated_at, "items": items}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # Atomar schreiben: erst Temp-Datei im gleichen Ordner, dann ersetzen
@@ -445,21 +634,29 @@ class ListStore:
 class PflanzenService:
     """Tool-Implementierung, unabhängig von der JSON-RPC-Transport-Schicht."""
 
-    def __init__(self, data_file: Path, list_file: Path) -> None:
+    def __init__(self, data_file: Path, list_file: Path,
+                 state_file: Optional[Path] = None) -> None:
         self.data_file = data_file
         self.list_file = list_file
+        self.state_file = state_file or DEFAULT_STATE_FILE
+        self.store = SharedStore(self.state_file)
+        self.list_mirror = ListStore(list_file)
         self._db: Optional[PlantDatabase] = None
-        self.store = ListStore(list_file)
-        # Schützt Datenbank-Lazy-Loading und Datei-Schreibzugriffe bei
-        # parallelen Anfragen (ThreadingHTTPServer).
+        self._db_sig: Optional[Tuple[int, int]] = None
+        # Schützt Datenbank-Cache und Datei-Schreibzugriffe bei parallelen
+        # Anfragen (ThreadingHTTPServer).
         self.lock = threading.RLock()
 
     @property
     def db(self) -> PlantDatabase:
-        # Datenbank erst beim ersten Tool-Aufruf laden (initialize bleibt schnell)
+        # Datenbank erst beim ersten Tool-Aufruf laden (initialize bleibt schnell).
+        # Ändert sich der gemeinsame Zustand, wird die Datenbank neu aufgebaut.
         with self.lock:
-            if self._db is None:
-                self._db = PlantDatabase(self.data_file)
+            sig = self.store.signature()
+            if self._db is None or sig != self._db_sig:
+                state = self.store.load()
+                self._db = PlantDatabase(self.data_file, overlay_state=state)
+                self._db_sig = sig
             return self._db
 
     @staticmethod
@@ -475,6 +672,65 @@ class PflanzenService:
             "germanName": plant.get("germanName", ""),
             "addedAt": now_iso(),
         }
+
+    # --- Listen-Hilfsfunktionen -------------------------------------------
+
+    def _ensure_list(self, state: Dict[str, Any], list_id: str,
+                     create: bool = False, name: Optional[str] = None) -> Dict[str, Any]:
+        lists = state.setdefault("lists", {})
+        lst = lists.get(list_id)
+        if isinstance(lst, dict):
+            if not isinstance(lst.get("items"), list):
+                lst["items"] = []
+            lst.setdefault("id", list_id)
+            lst.setdefault("name", name or list_id)
+            return lst
+        if list_id == DEFAULT_LIST_ID or create:
+            ts = now_iso()
+            lst = {
+                "id": list_id,
+                "name": name or ("KI-Liste" if list_id == DEFAULT_LIST_ID else list_id),
+                "description": "",
+                "createdAt": ts,
+                "updatedAt": ts,
+                "items": [],
+            }
+            lists[list_id] = lst
+            return lst
+        raise ValueError(
+            f"Liste '{list_id}' nicht gefunden. Mit pflanzen_list_create anlegen "
+            "oder pflanzen_list_list zeigt alle Listen."
+        )
+
+    def _list_summary(self, lst: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "id": lst.get("id"),
+            "name": lst.get("name"),
+            "description": lst.get("description", ""),
+            "count": len(lst.get("items") or []),
+            "updatedAt": lst.get("updatedAt"),
+        }
+
+    def _all_lists(self, state: Dict[str, Any]) -> List[Dict[str, Any]]:
+        lists = state.get("lists") or {}
+        result: List[Dict[str, Any]] = []
+        if DEFAULT_LIST_ID not in lists:
+            legacy = self.list_mirror.load() if self.list_file.is_file() else {"items": [], "updatedAt": None}
+            result.append({
+                "id": DEFAULT_LIST_ID, "name": "KI-Liste", "description": "",
+                "count": len(legacy["items"]), "updatedAt": legacy.get("updatedAt"),
+            })
+        for list_id in sorted(lists, key=lambda x: (x != DEFAULT_LIST_ID, x)):
+            lst = lists[list_id]
+            if isinstance(lst, dict):
+                result.append(self._list_summary(self._ensure_list(state, list_id)))
+        return result
+
+    def _mirror_default(self, lst: Dict[str, Any]) -> None:
+        if lst.get("id") == DEFAULT_LIST_ID:
+            self.list_mirror.save(lst.get("items") or [], updated_at=lst.get("updatedAt"))
+
+    # --- Lesende Tools ----------------------------------------------------
 
     def tool_search(self, args: Dict[str, Any]) -> Dict[str, Any]:
         query = args.get("query")
@@ -493,56 +749,89 @@ class PflanzenService:
         plant = self.db.find_by_identifier(identifier)
         if not plant:
             return {"found": False, "identifier": identifier}
-        detail = {"found": True}
+        detail: Dict[str, Any] = {"found": True}
         for field in DETAIL_FIELDS:
             value = plant.get(field)
             if value not in (None, ""):
                 detail[field] = value
         detail["edvCode"] = str(plant.get("edvCode", "") or "")
+        # Werte benutzerdefinierter Kategorien mit ausgeben
+        state = self.store.load()
+        custom_keys = [c.get("key") for c in state.get("categories", [])
+                       if isinstance(c, dict) and c.get("key")]
+        for key in custom_keys:
+            value = plant.get(key)
+            if value not in (None, ""):
+                detail[key] = value
         return detail
 
     def tool_get_list(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        data = self.store.load()
+        list_id = args.get("list") or DEFAULT_LIST_ID
+        if not isinstance(list_id, str):
+            raise ValueError("'list' muss ein Text (Listen-ID) sein.")
+        state = self.store.load()
+        lst = (state.get("lists") or {}).get(list_id)
+        if not isinstance(lst, dict):
+            if list_id == DEFAULT_LIST_ID:
+                legacy = self.list_mirror.load() if self.list_file.is_file() else {"items": [], "updatedAt": None}
+                return {
+                    "list": list_id, "name": "KI-Liste", "count": len(legacy["items"]),
+                    "updatedAt": legacy.get("updatedAt"), "items": legacy["items"],
+                }
+            raise ValueError(f"Liste '{list_id}' nicht gefunden.")
         return {
-            "count": len(data["items"]),
-            "updatedAt": data["updatedAt"],
-            "items": data["items"],
+            "list": list_id,
+            "name": lst.get("name", list_id),
+            "description": lst.get("description", ""),
+            "count": len(lst.get("items") or []),
+            "updatedAt": lst.get("updatedAt"),
+            "items": lst.get("items") or [],
         }
 
-    def _add_plants(
-        self,
-        plants: List[Dict[str, Any]],
-        clear_existing: bool,
-    ) -> Dict[str, Any]:
-        current = [] if clear_existing else self.store.load()["items"]
-        items = list(current)
-        existing_keys = {self._item_key(it) for it in items}
-        added: List[Dict[str, Any]] = []
-        already_present: List[str] = []
-        for plant in plants:
-            key = self._item_key(self._list_item(plant))
-            if key in existing_keys:
-                already_present.append(str(plant.get("code", "")))
-                continue
-            if len(items) >= MAX_LIST_ENTRIES:
-                raise ValueError(
-                    f"KI-Liste ist voll (max. {MAX_LIST_ENTRIES} Einträge)."
-                )
-            item = self._list_item(plant)
-            items.append(item)
-            existing_keys.add(key)
-            added.append(item)
-        updated_at = self.store.save(items)
-        return {
-            "added": added,
-            "already_present": already_present,
-            "count": len(items),
-            "updatedAt": updated_at,
-        }
+    # --- Listen schreiben -------------------------------------------------
+
+    def _add_plants(self, list_id: str, plants: List[Dict[str, Any]],
+                    clear_existing: bool) -> Dict[str, Any]:
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            lst = self._ensure_list(state, list_id, create=(list_id == DEFAULT_LIST_ID))
+            current = [] if clear_existing else list(lst.get("items") or [])
+            items = list(current)
+            existing_keys = {self._item_key(it) for it in items}
+            added: List[Dict[str, Any]] = []
+            already_present: List[str] = []
+            for plant in plants:
+                key = self._item_key(self._list_item(plant))
+                if key in existing_keys:
+                    already_present.append(str(plant.get("code", "")))
+                    continue
+                if len(items) >= MAX_LIST_ENTRIES:
+                    raise ValueError(
+                        f"KI-Liste ist voll (max. {MAX_LIST_ENTRIES} Einträge)."
+                    )
+                item = self._list_item(plant)
+                items.append(item)
+                existing_keys.add(key)
+                added.append(item)
+            ts = now_iso()
+            lst["items"] = items
+            lst["updatedAt"] = ts
+            self._mirror_default(lst)
+            return {
+                "list": list_id,
+                "list_name": lst.get("name", list_id),
+                "added": added,
+                "already_present": already_present,
+                "count": len(items),
+                "updatedAt": ts,
+            }
+        return self.store.update(apply)
 
     def tool_add_names(self, args: Dict[str, Any]) -> Dict[str, Any]:
         names = validate_string_list(args.get("names"), "names", max_items=500)
         clear_existing = bool(args.get("clear_existing", False))
+        list_id = args.get("list") or DEFAULT_LIST_ID
+        if not isinstance(list_id, str):
+            raise ValueError("'list' muss ein Text (Listen-ID) sein.")
         matched_plants: List[Dict[str, Any]] = []
         ambiguous: List[Dict[str, Any]] = []
         not_found: List[str] = []
@@ -561,7 +850,6 @@ class PflanzenService:
             else:
                 not_found.append(raw_name)
 
-        # Mehrfach genannte gleiche Pflanzen nur einmal übernehmen
         deduped: List[Dict[str, Any]] = []
         seen = set()
         for plant in matched_plants:
@@ -570,7 +858,7 @@ class PflanzenService:
                 seen.add(key)
                 deduped.append(plant)
 
-        result = self._add_plants(deduped, clear_existing)
+        result = self._add_plants(list_id, deduped, clear_existing)
         result["ambiguous"] = ambiguous
         result["not_found"] = not_found
         return result
@@ -578,6 +866,9 @@ class PflanzenService:
     def tool_add_codes(self, args: Dict[str, Any]) -> Dict[str, Any]:
         codes = validate_string_list(args.get("codes"), "codes", max_items=500)
         clear_existing = bool(args.get("clear_existing", False))
+        list_id = args.get("list") or DEFAULT_LIST_ID
+        if not isinstance(list_id, str):
+            raise ValueError("'list' muss ein Text (Listen-ID) sein.")
         plants: List[Dict[str, Any]] = []
         invalid: List[str] = []
         for code in codes:
@@ -586,14 +877,15 @@ class PflanzenService:
                 plants.append(plant)
             else:
                 invalid.append(code)
-        result = self._add_plants(plants, clear_existing)
+        result = self._add_plants(list_id, plants, clear_existing)
         result["invalid_codes"] = invalid
         return result
 
     def tool_remove_codes(self, args: Dict[str, Any]) -> Dict[str, Any]:
         codes = validate_string_list(args.get("codes"), "codes", max_items=500)
-        data = self.store.load()
-        items = data["items"]
+        list_id = args.get("list") or DEFAULT_LIST_ID
+        if not isinstance(list_id, str):
+            raise ValueError("'list' muss ein Text (Listen-ID) sein.")
         remove_keys = set()
         invalid: List[str] = []
         for code in codes:
@@ -601,49 +893,374 @@ class PflanzenService:
             if plant:
                 remove_keys.add(self._item_key(self._list_item(plant)))
             elif normalize_text(code).replace(" ", ""):
-                # Auch direkt gegen vorhandene Einträge prüfen (falls Code in DB fehlt)
                 remove_keys.add(normalize_text(code).replace(" ", ""))
             else:
                 invalid.append(code)
-        kept = []
-        removed: List[str] = []
-        for item in items:
-            keys = {
-                self._item_key(item),
-                str(item.get("code") or "").lower(),
-                str(item.get("edvCode") or "").lower(),
+
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            lst = self._ensure_list(state, list_id, create=(list_id == DEFAULT_LIST_ID))
+            kept = []
+            removed: List[str] = []
+            for item in lst.get("items") or []:
+                keys = {
+                    self._item_key(item),
+                    str(item.get("code") or "").lower(),
+                    str(item.get("edvCode") or "").lower(),
+                }
+                if keys & remove_keys:
+                    removed.append(str(item.get("code", "")))
+                else:
+                    kept.append(item)
+            ts = now_iso()
+            lst["items"] = kept
+            lst["updatedAt"] = ts
+            self._mirror_default(lst)
+            return {
+                "list": list_id,
+                "removed": removed,
+                "not_in_list": [c for c in codes if c not in removed and c not in invalid],
+                "invalid_codes": invalid,
+                "count": len(kept),
+                "updatedAt": ts,
             }
-            if keys & remove_keys:
-                removed.append(str(item.get("code", "")))
-            else:
-                kept.append(item)
-        updated_at = self.store.save(kept)
-        return {
-            "removed": removed,
-            "not_in_list": [c for c in codes if c not in removed and c not in invalid],
-            "invalid_codes": invalid,
-            "count": len(kept),
-            "updatedAt": updated_at,
-        }
+        return self.store.update(apply)
 
     def tool_clear_list(self, args: Dict[str, Any]) -> Dict[str, Any]:
         if args.get("confirm") is not True:
             raise ValueError(
                 "Zum Leeren der Liste muss 'confirm' auf true gesetzt werden."
             )
-        updated_at = self.store.save([])
-        return {"cleared": True, "count": 0, "updatedAt": updated_at}
+        list_id = args.get("list") or DEFAULT_LIST_ID
+        if not isinstance(list_id, str):
+            raise ValueError("'list' muss ein Text (Listen-ID) sein.")
+
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            lst = self._ensure_list(state, list_id, create=(list_id == DEFAULT_LIST_ID))
+            ts = now_iso()
+            lst["items"] = []
+            lst["updatedAt"] = ts
+            self._mirror_default(lst)
+            return {"list": list_id, "cleared": True, "count": 0, "updatedAt": ts}
+        return self.store.update(apply)
+
+    # --- Listen verwalten ------------------------------------------------
+
+    def tool_list_create(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        name = args.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("'name' muss ein nicht-leerer Text sein.")
+        name = name.strip()[:120]
+        list_id = args.get("id") or slugify_key(name)
+        if not isinstance(list_id, str) or not CATEGORY_KEY_RE.match(list_id):
+            raise ValueError("Ungültige Listen-ID (erlaubt: Buchstaben, Ziffern, _).")
+        description = args.get("description") or ""
+        if not isinstance(description, str):
+            raise ValueError("'description' muss ein Text sein.")
+
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            lists = state.setdefault("lists", {})
+            if list_id in lists or list_id == DEFAULT_LIST_ID:
+                raise ValueError(f"Liste '{list_id}' existiert bereits.")
+            ts = now_iso()
+            lst = {
+                "id": list_id, "name": name, "description": description[:500],
+                "createdAt": ts, "updatedAt": ts, "items": [],
+            }
+            lists[list_id] = lst
+            return {"created": True, **self._list_summary(lst)}
+        return self.store.update(apply)
+
+    def tool_list_list(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        state = self.store.load()
+        lists = self._all_lists(state)
+        return {"count": len(lists), "lists": lists}
+
+    def tool_list_delete(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        list_id = args.get("id")
+        if not isinstance(list_id, str) or not list_id:
+            raise ValueError("'id' muss eine Listen-ID sein.")
+        if list_id == DEFAULT_LIST_ID:
+            raise ValueError("Die Standardliste 'ki' kann nicht gelöscht werden.")
+        if args.get("confirm") is not True:
+            raise ValueError("Zum Löschen muss 'confirm' auf true gesetzt werden.")
+
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            lists = state.setdefault("lists", {})
+            if list_id not in lists:
+                raise ValueError(f"Liste '{list_id}' nicht gefunden.")
+            del lists[list_id]
+            return {"deleted": True, "id": list_id}
+        return self.store.update(apply)
+
+    # --- Pflanzen & Kategorien erweitern ---------------------------------
+
+    def tool_add_plants(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        raw_plants = args.get("plants")
+        if not isinstance(raw_plants, list) or not raw_plants:
+            raise ValueError("'plants' muss eine nicht-leere Liste von Pflanzen-Objekten sein.")
+        if len(raw_plants) > MAX_PLANTS_PER_CALL:
+            raise ValueError(f"Zu viele Pflanzen (max. {MAX_PLANTS_PER_CALL}).")
+
+        db = self.db
+        existing_by_edv = {str(p.get("edvCode") or "").lower(): p for p in db.plants if p.get("edvCode")}
+        existing_by_sci = {normalize_text(p.get("scientificName")): p for p in db.plants if p.get("scientificName")}
+        used_edv = set(existing_by_edv.keys())
+
+        def next_edv() -> str:
+            n = 10001
+            while True:
+                cand = f"C{n:05d}"
+                if cand.lower() not in used_edv:
+                    used_edv.add(cand.lower())
+                    return cand
+                n += 1
+
+        prepared: List[Dict[str, Any]] = []
+        for idx, raw in enumerate(raw_plants):
+            if not isinstance(raw, dict):
+                raise ValueError(f"Pflanze #{idx + 1} muss ein Objekt sein.")
+            sci = raw.get("scientificName")
+            if not isinstance(sci, str) or not sci.strip():
+                raise ValueError(f"Pflanze #{idx + 1}: 'scientificName' fehlt.")
+            sci = re.sub(r"\s+", " ", sci.strip())[:200]
+            sci_norm = normalize_text(sci)
+            base = existing_by_sci.get(sci_norm)
+            plant: Dict[str, Any] = {}
+            if base:
+                plant.update(base)
+            for field in ("code", "edvCode", "author", "family", "genus", "germanName",
+                          "synonyms", "status", "lebensform", "lebensraum", "bluetezeit"):
+                val = raw.get(field)
+                if val is not None:
+                    if not isinstance(val, str):
+                        val = str(val)
+                    plant[field] = val.strip()[:2000]
+            plant["scientificName"] = sci
+            if not plant.get("genus"):
+                plant["genus"] = sci.split(" ")[0]
+            if not plant.get("code"):
+                parts = [p for p in re.split(r"\s+", sci) if p]
+                genus = re.sub(r"[^A-Za-z]", "", parts[0])[:3]
+                epithet = re.sub(r"[^A-Za-z]", "", parts[1])[:3] if len(parts) > 1 else "sp"
+                code = (genus + epithet).ljust(6, "x")[:6]
+                plant["code"] = code[:1].upper() + code[1:].lower()
+            if not plant.get("edvCode"):
+                plant["edvCode"] = next_edv()
+            else:
+                used_edv.add(str(plant["edvCode"]).lower())
+            # Zusätzliche Felder (z.B. benutzerdefinierte Kategorien) übernehmen
+            for field, val in raw.items():
+                if field in plant or field in ("scientificName",):
+                    continue
+                if isinstance(val, (str, int, float, bool)) or val is None:
+                    plant[field] = val.strip()[:2000] if isinstance(val, str) else val
+            prepared.append(plant)
+
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            overlay = state.setdefault("plants", [])
+            by_key = {plant_key(p): i for i, p in enumerate(overlay) if isinstance(p, dict)}
+            added: List[Dict[str, Any]] = []
+            updated: List[Dict[str, Any]] = []
+            for plant in prepared:
+                key = plant_key(plant)
+                if key in by_key:
+                    overlay[by_key[key]].update(plant)
+                    updated.append(plant)
+                else:
+                    by_key[key] = len(overlay)
+                    overlay.append(plant)
+                    added.append(plant)
+            return {
+                "added": [{"code": p.get("code"), "edvCode": p.get("edvCode"),
+                           "scientificName": p.get("scientificName")} for p in added],
+                "updated": [{"code": p.get("code"), "edvCode": p.get("edvCode"),
+                             "scientificName": p.get("scientificName")} for p in updated],
+                "count": len(overlay),
+            }
+        return self.store.update(apply)
+
+    def tool_add_category(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        label = args.get("label")
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("'label' muss ein nicht-leerer Text sein.")
+        label = label.strip()[:200]
+        key = args.get("key") or slugify_key(label)
+        if not isinstance(key, str) or not CATEGORY_KEY_RE.match(key):
+            raise ValueError("Ungültiger 'key' (erlaubt: Buchstaben, Ziffern, _, max. 61 Zeichen).")
+        if key in base_category_keys():
+            raise ValueError(f"Kategorie '{key}' existiert bereits in der Basis.")
+        group = args.get("group") or "Benutzerdefiniert"
+        if not isinstance(group, str):
+            raise ValueError("'group' muss ein Text sein.")
+        source = args.get("source") or key
+        if not isinstance(source, str) or not CATEGORY_KEY_RE.match(source):
+            raise ValueError("Ungültige 'source'-ID.")
+        default_on = bool(args.get("defaultOn", False))
+        description = args.get("description") or ""
+        if not isinstance(description, str):
+            raise ValueError("'description' muss ein Text sein.")
+        source_info = args.get("source_info")
+        if source_info is not None and not isinstance(source_info, dict):
+            raise ValueError("'source_info' muss ein Objekt sein.")
+
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            categories = state.setdefault("categories", [])
+            existing = next((c for c in categories if isinstance(c, dict) and c.get("key") == key), None)
+            cat = {
+                "key": key, "label": label, "group": group, "source": source,
+                "defaultOn": default_on, "description": description[:1000],
+            }
+            if existing is not None:
+                existing.update(cat)
+                status = "updated"
+            else:
+                categories.append(cat)
+                status = "created"
+            if source not in base_source_keys():
+                sources = state.setdefault("sources", {})
+                src = sources.get(source, {})
+                if source_info:
+                    for f in ("name", "url", "citation", "license", "description"):
+                        if source_info.get(f) is not None:
+                            src[f] = str(source_info.get(f))[:2000]
+                src.setdefault("name", source)
+                src.setdefault("url", "")
+                src.setdefault("citation", description or label)
+                src.setdefault("license", "")
+                src.setdefault("description", description)
+                sources[source] = src
+            return {"status": status, "category": cat}
+        return self.store.update(apply)
+
+    def tool_set_values(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        category = args.get("category")
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError("'category' muss ein Kategorie-Schlüssel sein.")
+        category = category.strip()
+        state = self.store.load()
+        custom_keys = {c.get("key") for c in state.get("categories", []) if isinstance(c, dict)}
+        if category not in base_category_keys() and category not in custom_keys:
+            raise ValueError(
+                f"Kategorie '{category}' existiert nicht. Zuerst mit pflanzen_add_category anlegen."
+            )
+        raw_values = args.get("values")
+        entries: List[Tuple[str, Any]] = []
+        if isinstance(raw_values, dict):
+            entries = [(str(k), v) for k, v in raw_values.items()]
+        elif isinstance(raw_values, list):
+            for item in raw_values:
+                if not isinstance(item, dict):
+                    raise ValueError("Einträge in 'values' müssen Objekte sein.")
+                ident = (item.get("identifier") or item.get("edvCode") or item.get("code")
+                         or item.get("scientificName"))
+                if not isinstance(ident, str) or not ident.strip():
+                    raise ValueError("Jeder Eintrag braucht 'identifier' (oder code/edvCode/scientificName).")
+                entries.append((ident.strip(), item.get("value")))
+        else:
+            raise ValueError("'values' muss ein Objekt oder eine Liste von Einträgen sein.")
+        if not entries:
+            raise ValueError("'values' darf nicht leer sein.")
+        if len(entries) > MAX_VALUES_PER_CALL:
+            raise ValueError(f"Zu viele Werte (max. {MAX_VALUES_PER_CALL}).")
+
+        db = self.db
+        resolved: List[Tuple[str, Any]] = []
+        not_found: List[str] = []
+        ambiguous: List[Dict[str, Any]] = []
+        for ident, value in entries:
+            plant = db.find_by_identifier(ident)
+            if plant is None:
+                res = db.resolve_name(ident)
+                if res.get("status") == "matched":
+                    plant = db.find_by_identifier(str(res.get("edvCode") or "")) \
+                        or db.find_by_identifier(str(res.get("code") or ""))
+                elif res.get("status") == "ambiguous":
+                    ambiguous.append({"input": ident, "candidates": res.get("candidates", [])})
+                    continue
+            if plant is None:
+                not_found.append(ident)
+                continue
+            if value is None:
+                value = ""
+            if isinstance(value, str):
+                value = value.strip()[:4000]
+            elif not isinstance(value, (int, float, bool)):
+                value = json.dumps(value, ensure_ascii=False)[:4000]
+            resolved.append((plant_key(plant), value))
+
+        def apply(state: Dict[str, Any]) -> Dict[str, Any]:
+            values = state.setdefault("values", {})
+            mapping = values.setdefault(category, {})
+            for key, value in resolved:
+                mapping[key] = value
+            return {
+                "category": category,
+                "set": len(resolved),
+                "not_found": not_found,
+                "ambiguous": ambiguous,
+                "total_values": len(mapping),
+            }
+        return self.store.update(apply)
+
+    def tool_get_values(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        category = args.get("category")
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError("'category' muss ein Kategorie-Schlüssel sein.")
+        category = category.strip()
+        state = self.store.load()
+        mapping = (state.get("values") or {}).get(category)
+        if not isinstance(mapping, dict):
+            return {"category": category, "count": 0, "values": []}
+        limit = args.get("limit", 1000)
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise ValueError("'limit' muss eine positive ganze Zahl sein.")
+        limit = min(limit, MAX_VALUES_PER_CALL)
+        db = self.db
+        by_key = {plant_key(p): p for p in db.plants}
+        result = []
+        for key, value in list(mapping.items())[:limit]:
+            plant = by_key.get(key, {})
+            result.append({
+                "key": key,
+                "code": plant.get("code", ""),
+                "edvCode": str(plant.get("edvCode", "") or ""),
+                "scientificName": plant.get("scientificName", ""),
+                "value": value,
+            })
+        return {"category": category, "count": len(mapping), "values": result}
+
+    def tool_info(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        state = self.store.load()
+        db = self.db
+        return {
+            "plant_count": len(db.plants),
+            "added_plants": len(state.get("plants") or []),
+            "custom_categories": [
+                {"key": c.get("key"), "label": c.get("label"), "group": c.get("group")}
+                for c in state.get("categories", []) if isinstance(c, dict)
+            ],
+            "value_categories": {
+                k: len(v) for k, v in (state.get("values") or {}).items() if isinstance(v, dict)
+            },
+            "lists": self._all_lists(state),
+            "updatedAt": state.get("updatedAt"),
+        }
 
 
 def list_tools() -> Dict[str, Any]:
+    list_param = {
+        "type": "string",
+        "description": "Listen-ID (Standard: 'ki'). Eigene Listen mit pflanzen_list_create anlegen; pflanzen_list_list zeigt alle.",
+    }
     return {
         "tools": [
             {
                 "name": "pflanzen_search",
                 "description": (
-                    "Sucht Pflanzen in der PflanzenInfo-Datenbank nach Code, "
-                    "wissenschaftlichem oder deutschem Namen. Nutze dies, um "
-                    "mehrdeutige oder unklare Namen aufzulösen."
+                    "Sucht Pflanzen in der PflanzenInfo-Datenbank (inkl. neu "
+                    "hinzugefügter Pflanzen) nach Code, wissenschaftlichem oder "
+                    "deutschem Namen. Nutze dies, um mehrdeutige oder unklare "
+                    "Namen aufzulösen."
                 ),
                 "annotations": {"readOnlyHint": True},
                 "inputSchema": {
@@ -659,13 +1276,13 @@ def list_tools() -> Dict[str, Any]:
                 "name": "pflanzen_get",
                 "description": (
                     "Gibt Detaildaten zu einer Pflanze zurück (per 6-Buchstaben-Code "
-                    "oder EDV-Code)."
+                    "oder EDV-Code), inklusive Werten benutzerdefinierter Kategorien."
                 ),
                 "annotations": {"readOnlyHint": True},
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "identifier": {"type": "string", "description": "6-Buchstaben-Code (z.B. 'Corave') oder EDV-Code (z.B. '737010')"},
+                        "identifier": {"type": "string", "description": "6-Buchstaben-Code (z.B. 'Corave') oder EDV-Code (z.B. '1010')"},
                     },
                     "required": ["identifier"],
                 },
@@ -673,21 +1290,24 @@ def list_tools() -> Dict[str, Any]:
             {
                 "name": "pflanzen_get_list",
                 "description": (
-                    "Gibt die aktuelle KI-Pflanzenliste zurück, die in PflanzenInfo "
-                    "über 'KI-Liste laden' angezeigt wird."
+                    "Gibt eine Pflanzenliste zurück (Standard: 'ki'). Alle Listen "
+                    "sind für alle Nutzer sichtbar."
                 ),
                 "annotations": {"readOnlyHint": True},
-                "inputSchema": {"type": "object", "properties": {}},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"list": list_param},
+                },
             },
             {
                 "name": "pflanzen_add_names",
                 "description": (
                     "Übernimmt Pflanzennamen (z.B. aus handschriftlichen Notizen) in "
-                    "die KI-Liste. Namen werden automatisch aufgelöst. Mehrdeutige "
-                    "und nicht gefundene Namen werden zurückgemeldet: dann mit "
-                    "pflanzen_search prüfen und die gewünschten Codes mit "
+                    "eine Liste (Standard: 'ki'). Namen werden automatisch aufgelöst. "
+                    "Mehrdeutige und nicht gefundene Namen werden zurückgemeldet: dann "
+                    "mit pflanzen_search prüfen und die gewünschten Codes mit "
                     "pflanzen_add_codes eindeutig eintragen. clear_existing=true "
-                    "ersetzt die komplette Liste."
+                    "ersetzt die komplette Liste. Änderungen gelten für alle Nutzer."
                 ),
                 "annotations": {"readOnlyHint": False, "destructiveHint": True},
                 "inputSchema": {
@@ -703,6 +1323,7 @@ def list_tools() -> Dict[str, Any]:
                             "default": False,
                             "description": "Wenn true, wird die Liste vorher geleert",
                         },
+                        "list": list_param,
                     },
                     "required": ["names"],
                 },
@@ -711,8 +1332,8 @@ def list_tools() -> Dict[str, Any]:
                 "name": "pflanzen_add_codes",
                 "description": (
                     "Fügt Pflanzen eindeutig über 6-Buchstaben-Code oder EDV-Code "
-                    "zur KI-Liste hinzu. clear_existing=true ersetzt die komplette "
-                    "Liste."
+                    "zu einer Liste hinzu (Standard: 'ki'). clear_existing=true "
+                    "ersetzt die komplette Liste. Änderungen gelten für alle Nutzer."
                 ),
                 "annotations": {"readOnlyHint": False, "destructiveHint": True},
                 "inputSchema": {
@@ -721,20 +1342,21 @@ def list_tools() -> Dict[str, Any]:
                         "codes": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "Codes (z.B. ['Corave'] oder ['737010'])",
+                            "description": "Codes (z.B. ['Corave'] oder ['1010'])",
                         },
                         "clear_existing": {
                             "type": "boolean",
                             "default": False,
                             "description": "Wenn true, wird die Liste vorher geleert",
                         },
+                        "list": list_param,
                     },
                     "required": ["codes"],
                 },
             },
             {
                 "name": "pflanzen_remove_codes",
-                "description": "Entfernt Pflanzen (Code oder EDV-Code) aus der KI-Liste.",
+                "description": "Entfernt Pflanzen (Code oder EDV-Code) aus einer Liste (Standard: 'ki').",
                 "annotations": {"readOnlyHint": False, "destructiveHint": True},
                 "inputSchema": {
                     "type": "object",
@@ -744,21 +1366,173 @@ def list_tools() -> Dict[str, Any]:
                             "items": {"type": "string"},
                             "description": "Zu entfernende Codes",
                         },
+                        "list": list_param,
                     },
                     "required": ["codes"],
                 },
             },
             {
                 "name": "pflanzen_clear_list",
-                "description": "Leert die KI-Liste komplett. Nur mit confirm=true.",
+                "description": "Leert eine Liste komplett (Standard: 'ki'). Nur mit confirm=true.",
                 "annotations": {"readOnlyHint": False, "destructiveHint": True},
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "confirm": {"type": "boolean", "description": "Muss true sein"},
+                        "list": list_param,
                     },
                     "required": ["confirm"],
                 },
+            },
+            {
+                "name": "pflanzen_list_create",
+                "description": (
+                    "Legt eine neue, für alle Nutzer sichtbare Pflanzenliste an "
+                    "(z.B. für ein Projekt oder eine Kollegin)."
+                ),
+                "annotations": {"readOnlyHint": False, "destructiveHint": False},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "Anzeigename der Liste, z.B. 'Projekt Garten 2027'"},
+                        "id": {"type": "string", "description": "Optional: Kurz-ID (Buchstaben/Ziffern/_), sonst aus Name abgeleitet"},
+                        "description": {"type": "string", "description": "Optionale Beschreibung"},
+                    },
+                    "required": ["name"],
+                },
+            },
+            {
+                "name": "pflanzen_list_list",
+                "description": "Zeigt alle vorhandenen Listen mit Anzahl der Pflanzen.",
+                "annotations": {"readOnlyHint": True},
+                "inputSchema": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "pflanzen_list_delete",
+                "description": "Löscht eine eigene Liste (nicht 'ki'). Nur mit confirm=true.",
+                "annotations": {"readOnlyHint": False, "destructiveHint": True},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "Listen-ID"},
+                        "confirm": {"type": "boolean", "description": "Muss true sein"},
+                    },
+                    "required": ["id", "confirm"],
+                },
+            },
+            {
+                "name": "pflanzen_add_plants",
+                "description": (
+                    "Fügt neue Pflanzen zur gemeinsamen Datenbank hinzu oder ergänzt "
+                    "bestehende (Merge per EDV-Code/wissenschaftlichem Namen). "
+                    "Pflichtfeld: scientificName. Optional: code (6 Buchstaben), "
+                    "edvCode, germanName, family, genus, author, synonyms und weitere "
+                    "Felder. Fehlende Codes werden automatisch erzeugt. Änderungen "
+                    "gelten für alle Nutzer."
+                ),
+                "annotations": {"readOnlyHint": False, "destructiveHint": False},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "plants": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "scientificName": {"type": "string"},
+                                    "code": {"type": "string"},
+                                    "edvCode": {"type": "string"},
+                                    "germanName": {"type": "string"},
+                                    "family": {"type": "string"},
+                                    "genus": {"type": "string"},
+                                    "author": {"type": "string"},
+                                    "synonyms": {"type": "string"},
+                                },
+                                "required": ["scientificName"],
+                            },
+                            "description": "Liste neuer/zu ergänzender Pflanzen",
+                        },
+                    },
+                    "required": ["plants"],
+                },
+            },
+            {
+                "name": "pflanzen_add_category",
+                "description": (
+                    "Legt eine neue gemeinsame Kategorie/Spalte an (z.B. 'Rote Liste "
+                    "AT 2017') oder aktualisiert sie. Optional mit Quellenangabe "
+                    "(source_info: name, url, citation, license, description). "
+                    "Danach Werte mit pflanzen_set_values eintragen. Änderungen "
+                    "gelten für alle Nutzer."
+                ),
+                "annotations": {"readOnlyHint": False, "destructiveHint": False},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "label": {"type": "string", "description": "Anzeigename der Spalte, z.B. 'Rote Liste AT 2017'"},
+                        "key": {"type": "string", "description": "Optional: technischer Schlüssel (Buchstaben/Ziffern/_), sonst aus label abgeleitet"},
+                        "group": {"type": "string", "description": "Gruppe in der Spaltenliste, z.B. 'Schutz & Gefährdung'"},
+                        "source": {"type": "string", "description": "Quellen-ID (z.B. 'roteListeAT2017')"},
+                        "description": {"type": "string", "description": "Beschreibung der Kategorie"},
+                        "defaultOn": {"type": "boolean", "description": "Spalte standardmäßig aktiviert"},
+                        "source_info": {
+                            "type": "object",
+                            "description": "Quellenangabe: name, url, citation, license, description",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "url": {"type": "string"},
+                                "citation": {"type": "string"},
+                                "license": {"type": "string"},
+                                "description": {"type": "string"},
+                            },
+                        },
+                    },
+                    "required": ["label"],
+                },
+            },
+            {
+                "name": "pflanzen_set_values",
+                "description": (
+                    "Setzt Werte einer (bestehenden oder neuen) Kategorie für viele "
+                    "Pflanzen. 'values' als Objekt {Code/EDV-Code/Name: Wert} oder "
+                    "Liste von {identifier|code|edvCode|scientificName, value}. "
+                    "Ideal, um z.B. eine Rote Liste aus einem PDF einzutragen. "
+                    "Änderungen gelten für alle Nutzer."
+                ),
+                "annotations": {"readOnlyHint": False, "destructiveHint": False},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "category": {"type": "string", "description": "Kategorie-Schlüssel (z.B. 'roteListeAT2017')"},
+                        "values": {
+                            "description": "Objekt {Bezeichner: Wert} oder Liste von {identifier, value}",
+                            "oneOf": [
+                                {"type": "object"},
+                                {"type": "array", "items": {"type": "object"}},
+                            ],
+                        },
+                    },
+                    "required": ["category", "values"],
+                },
+            },
+            {
+                "name": "pflanzen_get_values",
+                "description": "Gibt die gesetzten Werte einer Kategorie zurück (zur Kontrolle).",
+                "annotations": {"readOnlyHint": True},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "category": {"type": "string"},
+                        "limit": {"type": "integer", "default": 1000, "minimum": 1, "maximum": 5000},
+                    },
+                    "required": ["category"],
+                },
+            },
+            {
+                "name": "pflanzen_info",
+                "description": "Übersicht: Anzahl Pflanzen, benutzerdefinierte Kategorien, Listen und letzte Änderung.",
+                "annotations": {"readOnlyHint": True},
+                "inputSchema": {"type": "object", "properties": {}},
             },
         ]
     }
@@ -777,6 +1551,14 @@ class MCPHandler:
             "pflanzen_add_codes": self.service.tool_add_codes,
             "pflanzen_remove_codes": self.service.tool_remove_codes,
             "pflanzen_clear_list": self.service.tool_clear_list,
+            "pflanzen_list_create": self.service.tool_list_create,
+            "pflanzen_list_list": self.service.tool_list_list,
+            "pflanzen_list_delete": self.service.tool_list_delete,
+            "pflanzen_add_plants": self.service.tool_add_plants,
+            "pflanzen_add_category": self.service.tool_add_category,
+            "pflanzen_set_values": self.service.tool_set_values,
+            "pflanzen_get_values": self.service.tool_get_values,
+            "pflanzen_info": self.service.tool_info,
         }
 
     def handle(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -893,6 +1675,18 @@ def resolve_list_file(cli_value: Optional[str]) -> Path:
     return DEFAULT_LIST_FILE
 
 
+def resolve_state_file(cli_value: Optional[str], list_cli: Optional[str]) -> Path:
+    if cli_value:
+        return Path(cli_value)
+    env_value = os.environ.get("PFLANZEN_STATE_FILE")
+    if env_value:
+        return Path(env_value)
+    if list_cli:
+        # Tests/isolierte Läufe: gemeinsamer Zustand neben der angegebenen Liste
+        return Path(list_cli).parent / "shared_state.json"
+    return DEFAULT_STATE_FILE
+
+
 def resolve_auth_token(cli_value: Optional[str]) -> Optional[str]:
     if cli_value:
         return cli_value
@@ -967,12 +1761,18 @@ class MCPHttpServer(ThreadingHTTPServer):
         auth_token: Optional[str],
         allowed_origins: List[str],
         tls_context: Optional[ssl.SSLContext] = None,
+        static_dir: Optional[Path] = None,
+        state_file: Optional[Path] = None,
+        list_file: Optional[Path] = None,
     ) -> None:
         self.mcp_handler = mcp_handler
         self.mcp_path = path
         self.auth_token = auth_token
         self.allowed_origins = [o.rstrip("/").lower() for o in allowed_origins]
         self.tls_context = tls_context
+        self.static_dir = static_dir
+        self.state_file = state_file
+        self.list_file = list_file
         super().__init__(server_address, handler_cls)
 
     def get_request(self):
@@ -1114,8 +1914,116 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
             {"Allow": "POST"},
         )
 
-    do_GET = _handle_unsupported_method
-    do_HEAD = _handle_unsupported_method
+    # --- Statische Web-App (index.html, js/, css/, data/) ------------------
+
+    _STATIC_TYPES = {
+        ".html": "text/html; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".png": "image/png",
+        ".svg": "image/svg+xml",
+        ".ico": "image/x-icon",
+        ".txt": "text/plain; charset=utf-8",
+    }
+    _STATIC_ALLOWED_FILES = {"index.html", "data/flora_austriaca_full.json"}
+
+    def _send_bytes(self, status: int, body: bytes, content_type: str,
+                    cache: str = "no-cache", head_only: bool = False) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if not head_only and body:
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def _serve_static(self, head_only: bool = False) -> None:
+        static_dir = self.mcp_server.static_dir
+        if static_dir is None:
+            self._send_rpc_error(HTTPStatus.METHOD_NOT_ALLOWED, -32005,
+                                 "Methode nicht erlaubt (nur POST).", {"Allow": "POST"})
+            return
+        raw_path = urlsplit(self.path).path or "/"
+        try:
+            rel = unquote(raw_path)
+        except Exception:
+            self._send_bytes(HTTPStatus.BAD_REQUEST, b"Bad Request", "text/plain; charset=utf-8", head_only=head_only)
+            return
+        if "\x00" in rel or "\\" in rel or ".." in rel.split("/"):
+            self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8", head_only=head_only)
+            return
+        rel = rel.lstrip("/")
+        if rel == "":
+            rel = "index.html"
+
+        # Dynamische gemeinsame Dateien
+        if rel == "data/shared_state.json":
+            state_file = self.mcp_server.state_file
+            if state_file is not None and state_file.is_file():
+                try:
+                    body = state_file.read_bytes()
+                except OSError:
+                    body = b"{}"
+            else:
+                body = json.dumps(SharedStore.empty_state(), ensure_ascii=False).encode("utf-8")
+            self._send_bytes(HTTPStatus.OK, body, "application/json; charset=utf-8",
+                             cache="no-store", head_only=head_only)
+            return
+        if rel == "data/ki_liste.json":
+            list_file = self.mcp_server.list_file
+            if list_file is None or not list_file.is_file():
+                self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8", head_only=head_only)
+                return
+            try:
+                body = list_file.read_bytes()
+            except OSError:
+                self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, b"Error", "text/plain; charset=utf-8", head_only=head_only)
+                return
+            self._send_bytes(HTTPStatus.OK, body, "application/json; charset=utf-8",
+                             cache="no-store", head_only=head_only)
+            return
+
+        if rel == "favicon.ico":
+            self._send_bytes(HTTPStatus.NO_CONTENT, b"", "image/x-icon", head_only=head_only)
+            return
+        allowed = rel in self._STATIC_ALLOWED_FILES or rel.startswith("css/") or rel.startswith("js/")
+        if not allowed:
+            self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8", head_only=head_only)
+            return
+        target = (static_dir / rel).resolve()
+        try:
+            target.relative_to(static_dir.resolve())
+        except ValueError:
+            self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8", head_only=head_only)
+            return
+        if not target.is_file():
+            self._send_bytes(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8", head_only=head_only)
+            return
+        try:
+            body = target.read_bytes()
+        except OSError:
+            self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, b"Error", "text/plain; charset=utf-8", head_only=head_only)
+            return
+        ctype = self._STATIC_TYPES.get(target.suffix.lower(), "application/octet-stream")
+        self._send_bytes(HTTPStatus.OK, body, ctype, cache="no-cache", head_only=head_only)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self._request_path() == self.mcp_server.mcp_path:
+            self._handle_unsupported_method()
+            return
+        self._serve_static(head_only=False)
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        if self._request_path() == self.mcp_server.mcp_path:
+            self._handle_unsupported_method()
+            return
+        self._serve_static(head_only=True)
+
     do_DELETE = _handle_unsupported_method
     do_OPTIONS = _handle_unsupported_method
     do_PUT = _handle_unsupported_method
@@ -1220,6 +2128,9 @@ def run_http(
     allowed_origins: Optional[List[str]] = None,
     tls_cert: Optional[str] = None,
     tls_key: Optional[str] = None,
+    static_dir: Optional[Path] = None,
+    state_file: Optional[Path] = None,
+    list_file: Optional[Path] = None,
 ) -> int:
     """Startet den Streamable-HTTP-Server (blockiert bis Strg+C)."""
     normalized_path = "/" + path.strip("/")
@@ -1234,6 +2145,9 @@ def run_http(
         auth_token=auth_token,
         allowed_origins=list(allowed_origins or []),
         tls_context=tls_context,
+        static_dir=static_dir,
+        state_file=state_file,
+        list_file=list_file,
     )
     scheme = "https" if tls_context else "http"
     shown_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
@@ -1260,6 +2174,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--data-file", default=str(DEFAULT_DATA_FILE))
     parser.add_argument("--list-file", default=None)
     parser.add_argument(
+        "--state-file", default=None,
+        help="Gemeinsamer Zustand (Pflanzen/Kategorien/Werte/Listen; Standard: data/shared_state.json)",
+    )
+    parser.add_argument(
         "--http", action="store_true",
         help="Streamable-HTTP-Transport statt stdio starten",
     )
@@ -1276,6 +2194,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("--tls-cert", default=None, help="TLS-Zertifikat (PEM) für HTTPS")
     parser.add_argument("--tls-key", default=None, help="TLS-Schlüssel (PEM) für HTTPS")
+    parser.add_argument(
+        "--static-dir", default=str(BASE_DIR),
+        help="Ordner mit index.html/js/css/data für die Web-App im HTTP-Modus (Standard: Projektordner)",
+    )
+    parser.add_argument(
+        "--no-static", action="store_true",
+        help="Keine statische Web-App über den HTTP-Server ausliefern",
+    )
     parsed = parser.parse_args(argv)
 
     if bool(parsed.tls_cert) != bool(parsed.tls_key):
@@ -1283,9 +2209,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not (1 <= parsed.port <= 65535):
         parser.error("--port muss zwischen 1 und 65535 liegen.")
 
+    list_file = resolve_list_file(parsed.list_file)
+    state_file = resolve_state_file(parsed.state_file, parsed.list_file)
     service = PflanzenService(
         data_file=Path(parsed.data_file),
-        list_file=resolve_list_file(parsed.list_file),
+        list_file=list_file,
+        state_file=state_file,
     )
     handler = MCPHandler(service)
 
@@ -1300,6 +2229,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 allowed_origins=parsed.allow_origin,
                 tls_cert=parsed.tls_cert,
                 tls_key=parsed.tls_key,
+                static_dir=None if parsed.no_static else Path(parsed.static_dir),
+                state_file=state_file,
+                list_file=list_file,
             )
         except (OSError, ValueError) as err:
             print(f"pflanzen_mcp: HTTP-Server konnte nicht starten: {err}", file=sys.stderr, flush=True)

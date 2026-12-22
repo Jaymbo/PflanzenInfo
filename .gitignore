@@ -24,3 +24,9 @@ data/rote_liste_2022.json
 
 # Von der KI erzeugte Pflanzenliste (lokale Daten, nicht versionieren)
 data/ki_liste.json
+
+# Gemeinsamer Zustand (Laufzeitdaten: Ergänzungen, Kategorien, Werte, Listen)
+data/shared_state.json
+data/shared_state.json.lock
+shared_data/
+.env

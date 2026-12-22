@@ -1,0 +1,13 @@
+services:
+  pflanzeninfo:
+    build: .
+    container_name: pflanzeninfo
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8766:8766"   # nur lokal; öffentlich über Reverse Proxy / Cloudflare Tunnel
+    environment:
+      # Geheimer MCP-Pfad (URL als Zugriffsschutz für ChatGPT ohne Login):
+      # z.B. PFLANZEN_MCP_PATH=/mcp/bitte-langen-zufallswert-eintragen
+      PFLANZEN_MCP_PATH: ${PFLANZEN_MCP_PATH:-/mcp}
+    volumes:
+      - ./shared_data:/app/shared_data

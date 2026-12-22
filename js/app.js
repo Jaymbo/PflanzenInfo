@@ -24,12 +24,14 @@ const State = {
   hiddenCategories: new Set(),  // Dauerhaft ausgeblendete Kategorien (aus der Liste entfernt)
   history: [],          // Verlauf
   profiles: {},         // Gespeicherte Kategorie-Profile
+  sharedState: null,    // Gemeinsamer Server-Zustand (Pflanzen, Kategorien, Werte, Listen)
+  lists: [],            // Verfügbare Listen [{id, name, count, updatedAt}]
 };
 
 // ===== INIT =====
 function init() {
   // Daten laden - versuche zuerst die große Datenbankdatei zu laden
-  loadPlantsAsync().then(() => {
+  loadPlantsAsync().then(() => loadSharedState()).then(() => {
     applyStoredImports();
     State.profiles = loadProfiles();
     State.history = loadHistory();
@@ -66,7 +68,7 @@ const IMPORTS_STORAGE_KEY = 'pflanzenInfo_imports';
 
 function loadPlantsAsync() {
   return new Promise((resolve) => {
-    const DB_VERSION = '2024-karrer-v7-imports';
+    const DB_VERSION = '2024-karrer-v8-shared';
     const storedVersion = localStorage.getItem('pflanzenInfo_dbVersion');
 
     // Bei Versionswechsel: Kategorie-Konfiguration zurücksetzen,
@@ -145,6 +147,100 @@ function applyStoredImports() {
   }
   State.plants = [...existing.values()];
   console.log(`${delta.size} gespeicherte Import-Änderungen angewendet`);
+}
+
+// ===== GEMEINSAMER ZUSTAND (Server) =====
+/**
+ * Lädt data/shared_state.json (vom MCP-Server verwaltet): zusätzliche Pflanzen,
+ * benutzerdefinierte Kategorien/Quellen, Kategorie-Werte und Listen.
+ * Fehlt die Datei (z.B. rein lokaler Betrieb), läuft die App wie bisher weiter.
+ */
+function loadSharedState() {
+  return fetch('data/shared_state.json', { cache: 'no-store' })
+    .then(r => (r.ok ? r.json() : null))
+    .catch(() => null)
+    .then(state => { applySharedState(state); });
+}
+
+function applySharedState(state) {
+  const st = (state && typeof state === 'object') ? state : {};
+  State.sharedState = st;
+
+  // Quellen ergänzen
+  if (st.sources && typeof st.sources === 'object') {
+    Object.assign(SOURCES, st.sources);
+  }
+
+  // Benutzerdefinierte Kategorien ergänzen/aktualisieren
+  const customCats = Array.isArray(st.categories) ? st.categories : [];
+  customCats.forEach(c => {
+    if (!c || !c.key) return;
+    const existing = CATEGORIES.find(x => x.key === c.key);
+    if (existing) {
+      if (c.label) existing.label = c.label;
+      if (c.group) existing.group = c.group;
+      if (c.source) existing.source = c.source;
+      if (typeof c.defaultOn === 'boolean') existing.defaultOn = c.defaultOn;
+    } else {
+      CATEGORIES.push({
+        key: c.key,
+        label: c.label || c.key,
+        group: c.group || 'Benutzerdefiniert',
+        source: c.source || 'manuell',
+        defaultOn: !!c.defaultOn,
+      });
+    }
+  });
+
+  // Zusätzliche/geänderte Pflanzen einmischen
+  if (Array.isArray(st.plants) && st.plants.length > 0) {
+    const existing = new Map(State.plants.map(p => [plantMergeKey(p), p]));
+    for (const np of st.plants) {
+      if (!np || !np.scientificName) continue;
+      const key = plantMergeKey(np);
+      existing.set(key, { ...existing.get(key), ...np });
+    }
+    State.plants = [...existing.values()];
+  }
+
+  // Kategorie-Werte auf Pflanzen anwenden
+  if (st.values && typeof st.values === 'object') {
+    const byKey = new Map(State.plants.map(p => [plantMergeKey(p), p]));
+    for (const [catKey, mapping] of Object.entries(st.values)) {
+      if (!mapping || typeof mapping !== 'object') continue;
+      for (const [pkey, val] of Object.entries(mapping)) {
+        const plant = byKey.get(pkey);
+        if (plant) plant[catKey] = val;
+      }
+    }
+  }
+
+  // Listen für die Auswahlbox
+  const listsObj = (st.lists && typeof st.lists === 'object') ? st.lists : {};
+  const lists = Object.values(listsObj)
+    .filter(l => l && l.id)
+    .map(l => ({
+      id: l.id,
+      name: l.name || l.id,
+      count: Array.isArray(l.items) ? l.items.length : 0,
+      updatedAt: l.updatedAt || null,
+    }));
+  if (!lists.some(l => l.id === 'ki')) {
+    lists.unshift({ id: 'ki', name: 'KI-Liste', count: 0, updatedAt: null });
+  }
+  lists.sort((a, b) => (a.id === 'ki' ? -1 : b.id === 'ki' ? 1 : a.name.localeCompare(b.name, 'de')));
+  State.lists = lists;
+  updateListSelect();
+}
+
+function updateListSelect() {
+  const select = document.getElementById('listSelect');
+  if (!select) return;
+  const current = select.value;
+  select.innerHTML = State.lists.map(l =>
+    `<option value="${l.id}">${l.name}${l.count ? ` (${l.count})` : ''}</option>`
+  ).join('');
+  if (current && State.lists.some(l => l.id === current)) select.value = current;
 }
 
 function loadProfiles() {
@@ -843,28 +939,45 @@ function plantMergeKey(p) {
   return 'code:' + String(p && p.code) + '|' + String(p && p.scientificName);
 }
 
-// ===== KI-LISTE LADEN =====
+// ===== LISTE LADEN (gemeinsam / KI) =====
 /**
- * Lädt data/ki_liste.json (befüllt durch den MCP-Server pflanzen_mcp.py)
+ * Lädt die in der Auswahlbox gewählte Liste aus data/shared_state.json
+ * (bzw. für die Standardliste 'ki' fallback auf data/ki_liste.json)
  * und übernimmt die Pflanzen als Auswahl.
  */
 function loadKiList() {
-  fetch('data/ki_liste.json', { cache: 'no-store' })
-    .then(r => {
-      if (r.status === 404) {
-        const err = new Error('noch keine KI-Liste vorhanden');
-        err.noFile = true;
-        throw err;
+  const select = document.getElementById('listSelect');
+  const listId = select && select.value ? select.value : 'ki';
+
+  fetch('data/shared_state.json', { cache: 'no-store' })
+    .then(r => (r.ok ? r.json() : null))
+    .then(state => {
+      if (state) applySharedState(state);
+      const lst = state && state.lists && state.lists[listId];
+      if (lst && Array.isArray(lst.items)) {
+        return { items: lst.items, updatedAt: lst.updatedAt, name: lst.name || listId };
       }
-      if (!r.ok) throw new Error('ki_liste.json konnte nicht geladen werden');
-      return r.json();
+      if (listId === 'ki') {
+        return fetch('data/ki_liste.json', { cache: 'no-store' })
+          .then(r => {
+            if (r.status === 404) {
+              const err = new Error('noch keine Liste vorhanden');
+              err.noFile = true;
+              throw err;
+            }
+            if (!r.ok) throw new Error('ki_liste.json konnte nicht geladen werden');
+            return r.json();
+          })
+          .then(data => ({
+            items: Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : []),
+            updatedAt: data && data.updatedAt,
+            name: 'KI-Liste',
+          }));
+      }
+      throw new Error('Liste nicht gefunden: ' + listId);
     })
     .then(data => {
-      const rawItems = Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : null);
-      if (!rawItems) {
-        alert('ki_liste.json hat ungültiges Format (Liste "items" erwartet).');
-        return;
-      }
+      const rawItems = data.items;
       const byEdv = new Map();
       const byCode = new Map();
       for (const p of State.plants) {
@@ -894,8 +1007,8 @@ function loadKiList() {
       renderSelection();
       renderTable();
       updateSearchResultsHighlight();
-      const updated = data && data.updatedAt ? ' (Stand: ' + formatDateTime(data.updatedAt) + ')' : '';
-      let msg = `${codes.length} Pflanzen aus KI-Liste geladen${updated}.`;
+      const updated = data.updatedAt ? ' (Stand: ' + formatDateTime(data.updatedAt) + ')' : '';
+      let msg = `${codes.length} Pflanzen aus Liste "${data.name}" geladen${updated}.`;
       if (missing.length > 0) {
         msg += `\nNicht gefunden (${missing.length}): ${missing.slice(0, 10).join(', ')}`;
       }
@@ -903,13 +1016,13 @@ function loadKiList() {
     })
     .catch(err => {
       if (err.noFile) {
-        alert('Es gibt noch keine KI-Liste (data/ki_liste.json).\n\n' +
+        alert('Es gibt noch keine Pflanzenliste.\n\n' +
           'Bitte zuerst mit der KI (MCP-Server pflanzen_mcp.py) Pflanzen eintragen – ' +
           'Anleitung: docs/MCP_ANLEITUNG.md');
         return;
       }
-      alert('KI-Liste konnte nicht geladen werden: ' + err.message +
-        '\n\nHinweis: Dafür muss die App über start.vbs/start.bat (lokaler Server) laufen.');
+      alert('Liste konnte nicht geladen werden: ' + err.message +
+        '\n\nHinweis: Dafür muss die App über den Server laufen (start.vbs/start.bat oder gehostete URL).');
     });
 }
 

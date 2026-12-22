@@ -1,0 +1,4 @@
+# Beispiel für eigenen Server (Firma): Caddy holt automatisch HTTPS-Zertifikate
+pflanzeninfo.example.de {
+    reverse_proxy 127.0.0.1:8766
+}

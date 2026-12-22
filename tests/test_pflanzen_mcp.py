@@ -375,5 +375,199 @@ class PflanzenMcpHttpTest(unittest.TestCase):
         self.assertEqual(status, 200)
 
 
+
+def rpc_roundtrip_state(messages, list_file, state_file, data_file=DATA):
+    proc = subprocess.Popen(
+        [sys.executable, str(MCP), "--data-file", str(data_file),
+         "--list-file", str(list_file), "--state-file", str(state_file)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8",
+    )
+    try:
+        out_lines = []
+        for msg in messages:
+            proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
+        proc.stdin.flush()
+        proc.stdin.close()
+        for line in proc.stdout:
+            line = line.strip()
+            if line:
+                out_lines.append(json.loads(line))
+        proc.wait(timeout=30)
+        return out_lines
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.stdin.close()
+        proc.stdout.close()
+        proc.stderr.close()
+
+
+@unittest.skipUnless(DATA.is_file(), "flora_austriaca_full.json fehlt")
+class PflanzenSharedTest(unittest.TestCase):
+    """Tests für gemeinsame Erweiterungen: Pflanzen, Kategorien, Werte, Listen."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.list_file = Path(self.tmp.name) / "ki_liste.json"
+        self.state_file = Path(self.tmp.name) / "shared_state.json"
+        self.messages = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_rpc(self, extra_messages):
+        self.messages.extend(extra_messages)
+        return rpc_roundtrip_state(self.messages, self.list_file, self.state_file)
+
+    def test_add_plant_and_search(self):
+        responses = self.run_rpc([
+            call("pflanzen_add_plants", {"plants": [{
+                "scientificName": "Testus botanicus",
+                "germanName": "Testpflanze",
+                "family": "Testaceae",
+            }]}, 1),
+            call("pflanzen_search", {"query": "Testus"}, 2),
+        ])
+        added = tool_json(responses[1])
+        self.assertEqual(len(added["added"]), 1)
+        self.assertEqual(added["added"][0]["code"], "Tesbot")
+        self.assertTrue(added["added"][0]["edvCode"].startswith("C"))
+        hits = tool_json(responses[2])["results"]
+        self.assertTrue(any(h["scientificName"] == "Testus botanicus" for h in hits))
+
+        responses = self.run_rpc([
+            call("pflanzen_get", {"identifier": "Tesbot"}, 3),
+        ])
+        detail = tool_json(responses[-1])
+        self.assertTrue(detail["found"])
+        self.assertEqual(detail["germanName"], "Testpflanze")
+
+    def test_add_category_and_values(self):
+        responses = self.run_rpc([
+            call("pflanzen_add_category", {
+                "label": "Rote Liste AT 2017",
+                "group": "Schutz & Gefährdung",
+                "source": "roteListeAT2017",
+                "source_info": {"name": "Rote Liste AT 2017", "citation": "Testzitat"},
+            }, 1),
+            call("pflanzen_set_values", {
+                "category": "rote_liste_at_2017",
+                "values": {"Corave": "LC", "Pruavi": "VU", "Xyzzyplugh": "X"},
+            }, 2),
+            call("pflanzen_get_values", {"category": "rote_liste_at_2017"}, 3),
+            call("pflanzen_get", {"identifier": "Corave"}, 4),
+            call("pflanzen_info", {}, 5),
+        ])
+        cat = tool_json(responses[1])
+        self.assertEqual(cat["status"], "created")
+        self.assertEqual(cat["category"]["key"], "rote_liste_at_2017")
+        vals = tool_json(responses[2])
+        self.assertEqual(vals["set"], 2)
+        self.assertEqual(vals["not_found"], ["Xyzzyplugh"])
+        got = tool_json(responses[3])
+        self.assertEqual(got["count"], 2)
+        detail = tool_json(responses[4])
+        self.assertEqual(detail["rote_liste_at_2017"], "LC")
+        info = tool_json(responses[5])
+        self.assertTrue(any(c["key"] == "rote_liste_at_2017" for c in info["custom_categories"]))
+
+        # Unbekannte Kategorie -> Fehler
+        responses = self.run_rpc([
+            call("pflanzen_set_values", {"category": "gibt_es_nicht", "values": {"Corave": "x"}}, 6),
+        ])
+        self.assertTrue(responses[-1]["result"].get("isError"))
+
+    def test_lists_create_add_and_delete(self):
+        responses = self.run_rpc([
+            call("pflanzen_list_create", {"name": "Projekt Garten", "description": "Test"}, 1),
+            call("pflanzen_add_names", {"names": ["Corave", "Pruavi"], "list": "projekt_garten"}, 2),
+            call("pflanzen_list_list", {}, 3),
+            call("pflanzen_get_list", {"list": "projekt_garten"}, 4),
+            call("pflanzen_list_delete", {"id": "projekt_garten"}, 5),
+            call("pflanzen_list_delete", {"id": "projekt_garten", "confirm": True}, 6),
+        ])
+        created = tool_json(responses[1])
+        self.assertTrue(created["created"])
+        self.assertEqual(created["id"], "projekt_garten")
+        added = tool_json(responses[2])
+        self.assertEqual(added["count"], 2)
+        lists = tool_json(responses[3])["lists"]
+        self.assertTrue(any(l["id"] == "projekt_garten" and l["count"] == 2 for l in lists))
+        got = tool_json(responses[4])
+        self.assertEqual(got["count"], 2)
+        self.assertTrue(responses[5]["result"].get("isError"))
+        self.assertTrue(tool_json(responses[6])["deleted"])
+
+
+@unittest.skipUnless(DATA.is_file(), "flora_austriaca_full.json fehlt")
+class PflanzenStaticHttpTest(unittest.TestCase):
+    """Statische Web-App + gemeinsame JSON-Dateien über den HTTP-Server."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.list_file = Path(self.tmp.name) / "ki_liste.json"
+        self.state_file = Path(self.tmp.name) / "shared_state.json"
+        self.port = free_port()
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.proc = subprocess.Popen(
+            [sys.executable, str(MCP), "--http", "--port", str(self.port),
+             "--data-file", str(DATA), "--list-file", str(self.list_file),
+             "--state-file", str(self.state_file)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8",
+        )
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
+                    break
+            except OSError:
+                if self.proc.poll() is not None:
+                    self.fail(f"Server beendet: {self.proc.stderr.read()}")
+                time.sleep(0.05)
+
+    def tearDown(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        for stream in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+            if stream:
+                stream.close()
+        self.tmp.cleanup()
+
+    def get(self, path):
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=10) as resp:
+                return resp.status, resp.headers.get("Content-Type", ""), resp.read()
+        except urllib.error.HTTPError as err:
+            return err.code, err.headers.get("Content-Type", ""), err.read()
+
+    def test_static_app_and_state(self):
+        status, ctype, body = self.get("/")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", ctype)
+        self.assertIn(b"PflanzenInfo", body)
+        status, ctype, body = self.get("/js/app.js")
+        self.assertEqual(status, 200)
+        self.assertIn(b"function init", body)
+        status, ctype, body = self.get("/data/shared_state.json")
+        self.assertEqual(status, 200)
+        self.assertIn("application/json", ctype)
+        self.assertIn("lists", json.loads(body))
+        # Interne Dateien nicht öffentlich
+        status, _, _ = self.get("/pflanzen_mcp.py")
+        self.assertEqual(status, 404)
+        status, _, _ = self.get("/.git/config")
+        self.assertEqual(status, 404)
+        # MCP-Pfad bleibt POST-only
+        status, _, _ = self.get("/mcp")
+        self.assertEqual(status, 405)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

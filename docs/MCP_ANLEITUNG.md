@@ -1,5 +1,9 @@
 # 🤖 KI-Anbindung über MCP (PflanzenInfo)
 
+> **Kurz & einfach für Kolleg:innen:** Siehe [`CHATGPT_ANLEITUNG.md`](CHATGPT_ANLEITUNG.md)
+> – dort steht nur, wie man den fertigen Server-Link in ChatGPT einträgt und
+> welche Befehle man nutzen kann. Hosting/Deployment: [`deploy/README.md`](../deploy/README.md).
+
 Mit dem MCP-Server `pflanzen_mcp.py` kann eine KI (z. B. ChatGPT oder Claude)
 aus handschriftlichen Aufzeichnungen **Pflanzen selbstständig in PflanzenInfo
 eintragen**.
@@ -34,7 +38,7 @@ zusätzlicher Pakete.
 > (`start.vbs`, Port 8765). Bei direktem Öffnen der `index.html` blockiert
 > der Browser das Laden der `ki_liste.json`.
 
-## Die 7 Tools
+## Die Tools (Auszug)
 
 | Tool | Art | Zweck |
 |------|-----|-------|

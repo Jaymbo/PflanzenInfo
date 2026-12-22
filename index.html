@@ -15,7 +15,8 @@
     <button id="btnImport" title="Pflanzendatenbank importieren (JSON)">📥 Import</button>
     <button id="btnExport" title="Pflanzendatenbank exportieren (JSON)">📤 Export</button>
     <button id="btnExportCsv" title="Tabelle als CSV exportieren">📄 CSV</button>
-    <button id="btnLoadKiList" title="Von der KI erstellte Pflanzenliste laden (data/ki_liste.json)">🤖 KI-Liste laden</button>
+    <select id="listSelect" title="Liste auswählen" style="padding:4px 6px;border-radius:4px;border:1px solid #c8d0c8;background:#fff;font-size:12px;"></select>
+    <button id="btnLoadKiList" title="Ausgewählte Pflanzenliste laden">🤖 Liste laden</button>
     <details class="help-dropdown">
       <summary>❔ Hilfe</summary>
       <div class="help-content">
@@ -25,7 +26,7 @@
         <p><b>Profile:</b> Aktuelle Kategoriekonfiguration speichern/laden.</p>
         <p><b>Kopieren:</b> "Tabelle kopieren" → in Word mit Strg+V einfügen.</p>
         <p><b>Verlauf:</b> Letzte Auswahlen werden automatisch gespeichert.</p>
-        <p><b>KI-Liste:</b> Lädt die von einer KI (via MCP-Server <code>pflanzen_mcp.py</code>) befüllte Liste aus <code>data/ki_liste.json</code> in die Auswahl. Die bisherige Auswahl wird ersetzt.</p>
+        <p><b>Liste laden:</b> Lädt die in der Auswahlbox gewählte gemeinsame Pflanzenliste (verwaltet vom MCP-Server <code>pflanzen_mcp.py</code>, gespeichert in <code>data/shared_state.json</code>) in die Auswahl. Die bisherige Auswahl wird ersetzt.</p>
         <p><b>Kategorien ausblenden:</b> Über das 🗑-Symbol lassen sich nicht benötigte Kategorien dauerhaft ausblenden. Mit „↩ Einblenden“ holt man sie zurück.</p>
       </div>
     </details>

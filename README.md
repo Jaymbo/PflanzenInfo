@@ -28,7 +28,8 @@ python3 -m http.server 8765
 | **TSV/CSV** | Alternative Exportformate für Excel |
 | **Verlauf** | Letzte 30 Auswahlen/Konfigurationen – mit einem Klick wiederherstellbar |
 | **Import/Export** | Pflanzendatenbank als JSON exportieren/importieren, manuell erweiterbar (Merge-Schlüssel: `edvCode`, da `code` nicht eindeutig ist) |
-| **KI-Liste** | Von einer KI (via MCP-Server `pflanzen_mcp.py`, stdio oder Streamable HTTP – ChatGPT/Claude) befüllte Pflanzenliste aus `data/ki_liste.json` in die Auswahl laden – siehe [docs/MCP_ANLEITUNG.md](docs/MCP_ANLEITUNG.md) |
+| **Listen / KI-Liste** | Gemeinsame Listen (Standard `ki` + eigene Listen) aus `data/shared_state.json` in die Auswahl laden – befüllt/verwaltet vom MCP-Server `pflanzen_mcp.py` (stdio oder Streamable HTTP – ChatGPT/Claude). Siehe [docs/CHATGPT_ANLEITUNG.md](docs/CHATGPT_ANLEITUNG.md) und [docs/MCP_ANLEITUNG.md](docs/MCP_ANLEITUNG.md) |
+| **Gemeinsame Datenbank** | Alle Nutzer können über den MCP-Server Pflanzen, Kategorien/Spalten (z.B. Rote Liste aus PDF), Werte und Listen ergänzen – sofort sichtbar für alle |
 | **Quellenangaben** | Jede Information ist mit ihrer Datenquelle verknüpft (Tooltip über Zellen, Legende unter Tabelle) |
 
 ## Datenpipeline
@@ -146,8 +147,11 @@ Davina_Projekt/
 │   ├── data.js                   # Beispieldaten (Fallback)
 │   ├── search.js                 # Suchlogik (normalisiert, testbar)
 │   └── app.js                    # Anwendungslogik
-├── pflanzen_mcp.py               # MCP-Server (stdio & Streamable HTTP) für KI-Anbindung → ki_liste.json
-├── docs/MCP_ANLEITUNG.md         # Einrichtung & Nutzung des MCP-Servers (ChatGPT/Claude, Tunnel/HTTP)
+├── pflanzen_mcp.py               # MCP-Server (stdio & Streamable HTTP) + Web-App-Hosting; gemeinsamer Zustand in data/shared_state.json
+├── docs/CHATGPT_ANLEITUNG.md     # Kurzanleitung für Kolleg:innen (ChatGPT-Link eintragen & nutzen)
+├── docs/MCP_ANLEITUNG.md         # Technische Einrichtung & Nutzung des MCP-Servers (ChatGPT/Claude, Tunnel/HTTP)
+├── deploy/                       # Hosting: Docker, systemd, Caddy-Beispiel, README für eigenen Server
+├── Dockerfile / docker-compose.yml
 ├── scraper.py                    # Flora-Austriaca Scraper
 ├── boku_zeigerwerte.py           # BOKU Excel → JSON
 ├── download_infoflora.py         # InfoFlora HTML-Downloader
