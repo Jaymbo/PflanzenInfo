@@ -258,9 +258,17 @@
       ].filter(Boolean).join(' '));
 
       let rank = -1;
+      const setRank = (r) => { if (rank === -1 || r < rank) rank = r; };
       if (code && compact.length >= 2) {
-        if (code === compact) rank = 0;
-        else if (code.startsWith(compact)) rank = 1;
+        if (code === compact) setRank(0);
+        else if (code.startsWith(compact)) setRank(1);
+      }
+      // Wissenschaftlicher Name: exakte/beginnt-mit-Treffer vor allgemeinen Volltext-Treffern
+      const sci = normalizeText(plant.scientificName);
+      if (sci && q.length >= 3) {
+        if (sci === q) setRank(0);
+        else if (sci.startsWith(q)) setRank(1);
+        else if (sci.includes(q)) setRank(2);
       }
       if (rank === -1 && code && compact.length >= 3 && code.includes(compact)) {
         rank = 2;

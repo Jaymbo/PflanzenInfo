@@ -20,6 +20,21 @@ function escapeHtml(value) {
   }[ch]));
 }
 
+// ===== TOAST =====
+function showToast(message, type = 'ok', ms = 3200) {
+  const container = document.getElementById('toastContainer');
+  if (!container) return;
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.textContent = message;
+  container.appendChild(el);
+  setTimeout(() => {
+    el.style.transition = 'opacity .25s';
+    el.style.opacity = '0';
+    setTimeout(() => el.remove(), 280);
+  }, ms);
+}
+
 // ===== STATE =====
 const State = {
   plants: [],           // Alle Pflanzen in der Datenbank
@@ -35,6 +50,7 @@ const State = {
   activeListId: null,   // Zuletzt geladene Liste
   listBiotopMap: {},    // Biotoptyp je Listeneintrag (edv:… / code:…)
   listEdit: { listId: null, items: [], replaceIndex: null },
+  profileLabels: {},    // Spaltenüberschriften des aktiven Profils {key: label}
 };
 
 // Basis-Kategorien (vor dem Einmischen benutzerdefinierter Kategorien)
@@ -517,6 +533,10 @@ function formatSchutzStatus(status) {
   return 'Schutz: ' + entries.map(([k, v]) => `${k}=${v}`).join(', ');
 }
 
+function catLabel(c) {
+  return State.profileLabels[c.key] || c.label;
+}
+
 // --- Auswahlliste ---
 function renderSelection() {
   const container = document.getElementById('selectionList');
@@ -524,7 +544,7 @@ function renderSelection() {
   countEl.textContent = `${State.selection.length} Pflanze${State.selection.length !== 1 ? 'n' : ''}`;
 
   if (State.selection.length === 0) {
-    container.innerHTML = '<div class="empty-hint">Noch keine Pflanzen ausgewählt. Suche oben und klicke auf eine Pflanze, um sie hinzuzufügen.</div>';
+    container.innerHTML = '<div class="empty-hint">Noch keine Pflanzen ausgewählt. Lade oben eine Liste oder suche links und klicke auf einen Treffer.</div>';
     return;
   }
   const plants = getSelectedPlants();
@@ -532,7 +552,7 @@ function renderSelection() {
     <div class="selection-item">
       <div>
         <span class="sel-name">${p.scientificName}</span>
-        <span class="sel-meta">${p.code} · ${p.germanName || ''}</span>
+        <span class="sel-meta">${p.code}${p.germanName ? ' · ' + p.germanName.split(',')[0] : ''}</span>
       </div>
       <button data-code="${p.code}" title="Entfernen">✕</button>
     </div>
@@ -550,14 +570,14 @@ function renderCategoryList() {
   const filter = (document.getElementById('categorySearch')?.value || '').toLowerCase();
   const cats = getOrderedCategories().filter(c => !State.hiddenCategories.has(c.key));
   const visibleCats = filter ? cats.filter(c =>
-    c.label.toLowerCase().includes(filter) || c.group.toLowerCase().includes(filter)
+    catLabel(c).toLowerCase().includes(filter) || c.label.toLowerCase().includes(filter) || c.group.toLowerCase().includes(filter)
   ) : cats;
 
   container.innerHTML = visibleCats.map(c => `
     <div class="category-item" draggable="true" data-key="${c.key}">
       <span class="drag-handle">⠿</span>
       <input type="checkbox" id="cat_${c.key}" ${State.enabledCategories.has(c.key) ? 'checked' : ''}>
-      <label for="cat_${c.key}">${escapeHtml(c.label)}</label>
+      <label for="cat_${c.key}">${escapeHtml(catLabel(c))}</label>
       <span class="cat-group" title="${escapeHtml(SOURCES[c.source]?.name || '')}">${escapeHtml(c.group)}</span>
       <button class="cat-hide" data-hide="${c.key}" title="Kategorie ausblenden (nicht mehr anzeigen)">🗑</button>
     </div>
@@ -636,7 +656,7 @@ function renderTable() {
   }
 
   // Header
-  const headerCells = cats.map(c => `<th title="${escapeHtml(SOURCES[c.source]?.name || '')}">${escapeHtml(c.label)}</th>`).join('');
+  const headerCells = cats.map(c => `<th title="${escapeHtml(SOURCES[c.source]?.name || '')}">${escapeHtml(catLabel(c))}</th>`).join('');
   const headerRow = `<tr>${headerCells}</tr>`;
 
   // Body
@@ -841,7 +861,7 @@ function saveProfile(name) {
   const labels = {};
   enabledOrdered.forEach(k => {
     const def = getCatDef(k);
-    if (def) labels[k] = def.label;
+    if (def) labels[k] = catLabel(def);
   });
   State.profiles[name] = {
     enabled: enabledOrdered,
@@ -851,7 +871,9 @@ function saveProfile(name) {
   };
   saveProfiles();
   updateProfileDatalist();
-  document.getElementById('profileInfo').textContent = `Profil "${name}" gespeichert (${enabledOrdered.length} Kategorien).`;
+  const profSel = document.getElementById('profileSelect');
+  if (profSel) profSel.value = name;
+  document.getElementById('profileInfo').textContent = `Profil "${name}" gespeichert (${enabledOrdered.length} Spalten).`;
   fetch('/api/profiles', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -874,6 +896,7 @@ function loadProfile(name) {
   }
   const prof = State.profiles[name];
   const cols = Array.isArray(prof.columns) ? prof.columns : (Array.isArray(prof.enabled) ? prof.enabled : []);
+  State.profileLabels = { ...(prof.labels || {}) };
   State.enabledCategories = new Set(cols);
   const order = Array.isArray(prof.order) && prof.order.length ? prof.order : cols;
   State.categoryOrder = [...order];
@@ -883,16 +906,28 @@ function loadProfile(name) {
   saveCategoryState();
   renderCategoryList();
   renderTable();
-  document.getElementById('profileInfo').textContent = `Profil "${name}" geladen (${cols.length} Kategorien).`;
+  const profSel = document.getElementById('profileSelect');
+  if (profSel) profSel.value = name;
+  const desc = prof.description ? prof.description + ' · ' : '';
+  document.getElementById('profileInfo').textContent = `${desc}${cols.length} Spalten aktiv.`;
 }
 
 function deleteProfile(name) {
-  if (!name || !State.profiles[name]) return;
+  if (!name) {
+    const sel = document.getElementById('profileSelect');
+    name = sel ? sel.value : '';
+  }
+  if (!name || !State.profiles[name]) {
+    showToast('Bitte zuerst ein Profil auswählen.', 'info');
+    return;
+  }
   if (!confirm(`Profil "${name}" wirklich löschen?`)) return;
   const sharedId = State.profiles[name].sharedId || name;
   delete State.profiles[name];
   saveProfiles();
   updateProfileDatalist();
+  const sel = document.getElementById('profileSelect');
+  if (sel) sel.value = '';
   fetch('/api/profiles/delete', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -904,8 +939,16 @@ function deleteProfile(name) {
 }
 
 function updateProfileDatalist() {
+  const names = Object.keys(State.profiles).sort((a, b) => a.localeCompare(b, 'de'));
   const dl = document.getElementById('profileList');
-  dl.innerHTML = Object.keys(State.profiles).map(n => `<option value="${n}">`).join('');
+  if (dl) dl.innerHTML = names.map(n => `<option value="${escapeHtml(n)}">`).join('');
+  const sel = document.getElementById('profileSelect');
+  if (sel) {
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">— Profil wählen —</option>' +
+      names.map(n => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('');
+    if (cur && names.includes(cur)) sel.value = cur;
+  }
 }
 
 // ===== TABELLE KOPIEREN =====
@@ -1001,7 +1044,7 @@ function exportCSV() {
   const plants = getSelectedPlants();
   const cats = getEnabledOrderedCategories();
   if (plants.length === 0) {
-    alert('Keine Daten zum Exportieren.');
+    showToast('Keine Daten zum Exportieren – bitte zuerst Pflanzen auswählen.', 'info');
     return;
   }
   const headers = cats.map(c => `"${c.label}"`);
@@ -1026,11 +1069,11 @@ function exportExcel() {
   const plants = getSelectedPlants();
   const cats = getEnabledOrderedCategories();
   if (plants.length === 0) {
-    alert('Keine Daten zum Exportieren.');
+    showToast('Keine Daten zum Exportieren – bitte zuerst Pflanzen auswählen.', 'info');
     return;
   }
   const labels = {};
-  cats.forEach(c => { labels[c.key] = c.label; });
+  cats.forEach(c => { labels[c.key] = catLabel(c); });
   const payload = {
     codes: plants.map(p => p.edvCode || p.code),
     columns: cats.map(c => c.key),
@@ -1058,7 +1101,7 @@ function exportExcel() {
       a.click();
       URL.revokeObjectURL(url);
     })
-    .catch(err => alert('Excel-Export fehlgeschlagen: ' + err.message));
+    .catch(err => showToast('Excel-Export fehlgeschlagen: ' + err.message, 'err', 5000));
 }
 
 // ===== IMPORT / EXPORT DATENBANK =====
@@ -1207,17 +1250,14 @@ function loadKiList(silent) {
       if (missing.length > 0) {
         msg += `\nNicht gefunden (${missing.length}): ${missing.slice(0, 10).join(', ')}`;
       }
-      if (!silent) alert(msg);
+      if (!silent) showToast(msg, missing.length > 0 ? 'info' : 'ok', 4000);
     })
     .catch(err => {
       if (err.noFile) {
-        alert('Es gibt noch keine Pflanzenliste.\n\n' +
-          'Bitte zuerst mit der KI (MCP-Server pflanzen_mcp.py) Pflanzen eintragen – ' +
-          'Anleitung: docs/MCP_ANLEITUNG.md');
+        showToast('Es gibt noch keine Pflanzenliste. Bitte zuerst eine Liste anlegen oder Pflanzen auswählen und speichern.', 'info', 5000);
         return;
       }
-      alert('Liste konnte nicht geladen werden: ' + err.message +
-        '\n\nHinweis: Dafür muss die App über den Server laufen (start.vbs/start.bat oder gehostete URL).');
+      showToast('Liste konnte nicht geladen werden: ' + err.message, 'err', 5000);
     });
 }
 
@@ -1296,15 +1336,26 @@ function setupEventListeners() {
   document.getElementById('btnSaveProfile').addEventListener('click', () => {
     saveProfile(document.getElementById('profileName').value);
   });
-  document.getElementById('btnLoadProfile').addEventListener('click', () => {
-    loadProfile(document.getElementById('profileName').value);
-  });
+  const profileSelect = document.getElementById('profileSelect');
+  if (profileSelect) {
+    profileSelect.addEventListener('change', () => {
+      if (profileSelect.value) loadProfile(profileSelect.value);
+    });
+  }
+  const btnLoadProfile = document.getElementById('btnLoadProfile');
+  if (btnLoadProfile) {
+    btnLoadProfile.addEventListener('click', () => {
+      const val = profileSelect && profileSelect.value ? profileSelect.value : document.getElementById('profileName').value;
+      loadProfile(val);
+    });
+  }
   document.getElementById('btnDeleteProfile').addEventListener('click', () => {
-    deleteProfile(document.getElementById('profileName').value);
+    const val = (profileSelect && profileSelect.value) || document.getElementById('profileName').value;
+    deleteProfile(val);
   });
 
-  // KI-Liste
-  document.getElementById('btnLoadKiList').addEventListener('click', loadKiList);
+  // Liste laden
+  document.getElementById('btnLoadKiList').addEventListener('click', () => loadKiList());
 
   // Import / Export
   document.getElementById('btnExport').addEventListener('click', exportDatabase);
@@ -1450,10 +1501,10 @@ function setupListSaving() {
           return loadSharedState().then(() => {
             const s2 = document.getElementById('listSelect');
             if (s2) s2.value = 'ki';
-            alert(`Liste „${label}“ wurde gelöscht.`);
+            showToast(`Liste „${label}“ wurde gelöscht.`, 'ok');
           });
         })
-        .catch(err => alert('Löschen fehlgeschlagen: ' + err.message));
+        .catch(err => showToast('Löschen fehlgeschlagen: ' + err.message, 'err', 5000));
     });
   }
 }
@@ -1556,6 +1607,7 @@ function setupListEditing() {
   const biotopEl = document.getElementById('listEditBiotop');
   const resultsEl = document.getElementById('listEditSearchResults');
   const closeBtn = document.getElementById('btnListEditClose');
+  const doneBtn = document.getElementById('btnListEditDone');
   const openBtn = document.getElementById('btnEditList');
   if (!itemsEl || !statusEl || !searchEl || !resultsEl) return;
 
@@ -1614,7 +1666,7 @@ function setupListEditing() {
               <span class="sci">${escapeHtml(it.scientificName || '?')}</span>
               <span class="ger">${escapeHtml(it.germanName || '')}${it.code ? ' · ' + escapeHtml(it.code) : ''}</span>
             </div>
-            <input type="text" class="edit-biotop" value="${escapeHtml(it.biotoptyp || '')}" placeholder="Biotoptyp …" title="Biotoptyp">
+            <input type="text" class="edit-biotop" list="biotoptypList" value="${escapeHtml(it.biotoptyp || '')}" placeholder="Biotoptyp …" title="Biotoptyp">
             <div class="ger">${it.edvCode ? 'EDV ' + escapeHtml(String(it.edvCode)) : ''}</div>
             <div class="actions">
               <button type="button" class="btn-replace" title="Pflanze durch Suchergebnis ersetzen">Ändern</button>
@@ -1634,6 +1686,12 @@ function setupListEditing() {
       const title = document.getElementById('listEditTitle');
       if (title) title.textContent = `Liste prüfen & bearbeiten: ${data.name || State.listEdit.listId}`;
       if (hintEl) hintEl.textContent = `${State.listEdit.items.length} Einträge · Änderungen gelten für alle Nutzer.`;
+      const dl = document.getElementById('biotoptypList');
+      if (dl) {
+        const vals = [...new Set(State.listEdit.items.map(i => i.biotoptyp).filter(Boolean))]
+          .sort((a, b) => a.localeCompare(b, 'de'));
+        dl.innerHTML = vals.map(v => `<option value="${escapeHtml(v)}">`).join('');
+      }
       renderItems();
     })
     .catch(err => setStatus('Fehler: ' + err.message, 'err'));
@@ -1653,6 +1711,7 @@ function setupListEditing() {
 
   if (openBtn) openBtn.addEventListener('click', open);
   if (closeBtn) closeBtn.addEventListener('click', close);
+  if (doneBtn) doneBtn.addEventListener('click', close);
   modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !modal.hidden) close(); });
 
@@ -1690,7 +1749,7 @@ function setupListEditing() {
       State.listEdit.replaceIndex = idx;
       renderItems();
       searchEl.value = '';
-      searchEl.placeholder = `Ersetze „${item.scientificName}“ durch …`;
+      searchEl.placeholder = `Ersetze „${item.scientificName}“ – neuen Namen/Code eingeben …`;
       searchEl.focus();
       resultsEl.innerHTML = '';
       setStatus(`Wähle ein Suchergebnis, um „${item.scientificName}“ zu ersetzen.`, '');
@@ -1734,7 +1793,7 @@ function setupListEditing() {
       .then(() => {
         State.listEdit.replaceIndex = null;
         searchEl.value = '';
-        searchEl.placeholder = 'Pflanze suchen (hinzufügen oder Eintrag ersetzen) …';
+        searchEl.placeholder = 'Name oder Code eingeben …';
         resultsEl.innerHTML = '';
         return loadList();
       })

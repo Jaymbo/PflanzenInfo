@@ -28,38 +28,50 @@
   <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 7L4 12l5 5M4 12h10a5 5 0 015 5v1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4l10-10-4-4L4 16z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13 7l4 4" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M8 11l4 4 4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
 <!-- ===== TOP BAR ===== -->
 <header id="topbar">
   <div class="brand"><img src="favicon.svg" alt="" class="brand-logo"><span>PflanzenInfo</span></div>
   <div class="topbar-actions">
-    <button id="btnImport" title="Pflanzendatenbank importieren (JSON)"><svg class="icon"><use href="#i-import"></use></svg><span>Import</span></button>
-    <button id="btnExport" title="Pflanzendatenbank exportieren (JSON)"><svg class="icon"><use href="#i-export"></use></svg><span>Export</span></button>
-    <button id="btnExportCsv" title="Tabelle als CSV exportieren"><svg class="icon"><use href="#i-file"></use></svg><span>CSV</span></button>
-    <button id="btnExportExcel" title="Tabelle als Excel exportieren (ein Tabellenblatt pro Biotoptyp)"><svg class="icon"><use href="#i-file"></use></svg><span>Excel</span></button>
+    <div class="list-workflow" title="Liste auswählen, laden und prüfen">
+      <label class="topbar-label" for="listSelect">Liste</label>
+      <select id="listSelect"></select>
+      <button id="btnLoadKiList" class="topbar-primary" title="Ausgewählte Liste in die Auswahl laden"><svg class="icon"><use href="#i-spark"></use></svg><span>Laden</span></button>
+      <button id="btnEditList" class="topbar-btn" title="Ausgewählte Liste prüfen: Pflanzen ersetzen/entfernen, Biotoptyp zuordnen"><svg class="icon"><use href="#i-edit"></use></svg><span>Prüfen</span></button>
+      <button id="btnDeleteList" class="topbar-icon danger" title="Ausgewählte Liste löschen" aria-label="Ausgewählte Liste löschen"><svg class="icon"><use href="#i-trash"></use></svg></button>
+    </div>
     <span class="topbar-divider" aria-hidden="true"></span>
-    <label class="topbar-label" for="listSelect">Liste</label>
-    <select id="listSelect" title="Liste auswählen"></select>
-    <button id="btnEditList" class="topbar-icon" title="Ausgewählte Liste prüfen/bearbeiten (Pflanzen, Biotoptyp)" aria-label="Ausgewählte Liste bearbeiten"><svg class="icon"><use href="#i-search"></use></svg></button>
-    <button id="btnDeleteList" class="topbar-icon" title="Ausgewählte Liste löschen" aria-label="Ausgewählte Liste löschen"><svg class="icon"><use href="#i-trash"></use></svg></button>
-    <button id="btnLoadKiList" class="topbar-primary" title="Ausgewählte Pflanzenliste laden"><svg class="icon"><use href="#i-spark"></use></svg><span>Liste laden</span></button>
+    <details class="topbar-menu" id="dataMenu">
+      <summary title="Datenbank importieren/exportieren"><svg class="icon"><use href="#i-export"></use></svg><span>Daten</span></summary>
+      <div class="menu-content">
+        <button id="btnImport" type="button"><svg class="icon"><use href="#i-import"></use></svg>Datenbank importieren (JSON)</button>
+        <button id="btnExport" type="button"><svg class="icon"><use href="#i-export"></use></svg>Datenbank exportieren (JSON)</button>
+      </div>
+    </details>
     <details class="help-dropdown">
-      <summary><svg class="icon"><use href="#i-help"></use></svg><span>Hilfe</span></summary>
+      <summary title="Hilfe"><svg class="icon"><use href="#i-help"></use></svg><span>Hilfe</span></summary>
       <div class="help-content">
-        <p><b>Suche:</b> 3 Buchstaben Gattung + 3 Buchstaben Art (z.B. <code>Pruavi</code> für <i>Prunus avium</i>) oder Volltextsuche.</p>
-        <p><b>Auswahl:</b> Pflanzen anklicken, um sie zur Liste hinzuzufügen.</p>
-        <p><b>Kategorien:</b> Spalten an/aus, Reihenfolge per Drag &amp; Drop ändern.</p>
-        <p><b>Profile:</b> Aktuelle Kategoriekonfiguration speichern/laden.</p>
-        <p><b>Kopieren:</b> „Tabelle kopieren“ → in Word mit Strg+V einfügen.</p>
-        <p><b>Verlauf:</b> Letzte Auswahlen werden automatisch gespeichert.</p>
-        <p><b>Liste laden:</b> Lädt die in der Auswahlbox gewählte gemeinsame Pflanzenliste (verwaltet vom MCP-Server <code>pflanzen_mcp.py</code>, gespeichert in <code>data/shared_state.json</code>) in die Auswahl. Die bisherige Auswahl wird ersetzt.</p>
-        <p><b>Kategorien ausblenden:</b> Über das Papierkorb-Symbol lassen sich nicht benötigte Kategorien dauerhaft ausblenden. Mit „Einblenden“ holt man sie zurück.</p>
-        <p><b>Tabelle bearbeiten:</b> Zelle anklicken, um Werte manuell zu ändern, Quellenlinks/Seiten hinzuzufügen oder Einträge zu entfernen. Farben: grün = mit Quelle belegt, blau = manueller Eintrag, orange = unsicher.</p>
-        <p><b>Excel-Export:</b> Exportiert die aktuelle Tabelle als <code>.xlsx</code>. Wenn die Einträge der geladenen Liste einen Biotoptyp haben, wird pro Biotoptyp ein eigenes Tabellenblatt erzeugt.</p>
-        <p><b>Liste bearbeiten:</b> Über das Lupen-Symbol neben der Listenauswahl kannst du erkannte Pflanzen prüfen, falsche Einträge ersetzen, entfernen und jedem Eintrag einen Biotoptyp zuordnen.</p>
-        <p><b>Foto/Handschrift:</b> Foto mit Kürzeln in ChatGPT hochladen; ChatGPT trägt die aufgelösten Namen in eine Liste ein (inkl. Biotoptyp). Danach hier prüfen und als Excel exportieren.</p>
-        <p><b>Problem / Wunsch:</b> Unten rechts kannst du Fehler oder neue Funktionswünsche melden.</p>
+        <h4>Ablauf</h4>
+        <ol class="help-steps">
+          <li><b>Liste:</b> Oben Liste auswählen → <b>Laden</b> (oder links Pflanzen suchen und anklicken).</li>
+          <li><b>Prüfen:</b> Oben <b>Prüfen</b> öffnet die Listenprüfung: erkannte Arten kontrollieren, ersetzen, entfernen und Biotoptyp zuordnen.</li>
+          <li><b>Profil:</b> Rechts ein Berichtsprofil wählen (Tirol, Vorarlberg, Salzburg, Kärnten, Österreich) oder Spalten frei anhaken.</li>
+          <li><b>Export:</b> In der Ergebnistabelle <b>Excel</b> (ein Tabellenblatt pro Biotoptyp), <b>CSV</b> oder <b>Kopieren</b> (für Word).</li>
+        </ol>
+        <h4>Foto / Handschrift</h4>
+        <p>Foto mit Kürzeln in ChatGPT hochladen. ChatGPT übersetzt in wissenschaftliche Namen und trägt sie in eine Liste ein (inkl. Biotoptyp). Danach hier prüfen und exportieren.</p>
+        <h4>Suche &amp; Auswahl</h4>
+        <p>Code aus 3 Buchstaben Gattung + 3 Buchstaben Art (z.B. <code>Pruavi</code> = <i>Prunus avium</i>) oder Volltextsuche. Treffer anklicken, um sie zur Auswahl hinzuzufügen.</p>
+        <h4>Tabelle bearbeiten</h4>
+        <p>Zelle anklicken, um Werte manuell zu ändern, Quellenlink/Seite zu hinterlegen oder Einträge zu entfernen. Farben: grün = mit Quelle belegt, blau = manueller Eintrag, orange = unsicher.</p>
+        <h4>Spalten &amp; Profile</h4>
+        <p>Spalten per Häkchen an/aus, Reihenfolge per Drag &amp; Drop. Eigene Zusammenstellung als Profil speichern – Profile sind für alle Nutzer sichtbar.</p>
+        <h4>Problem / Wunsch</h4>
+        <p>Unten rechts über „Problem / Wunsch melden“ – Fehler und Funktionswünsche werden automatisch weitergegeben.</p>
       </div>
     </details>
   </div>
@@ -68,12 +80,12 @@
 <!-- ===== MAIN LAYOUT ===== -->
 <main id="main">
 
-  <!-- LINKE SPALTE: Suche + Ergebnisse -->
+  <!-- LINKE SPALTE: Suche -->
   <section id="left-panel">
     <div class="panel-header">
       <h2><svg class="icon"><use href="#i-search"></use></svg>Pflanzensuche</h2>
       <div class="panel-actions">
-        <button id="btnAddPlant" title="Neue Pflanze manuell zur Datenbank hinzufügen"><svg class="icon"><use href="#i-plus"></use></svg>Pflanze</button>
+        <button id="btnAddPlant" title="Neue Pflanze manuell zur Datenbank hinzufügen"><svg class="icon"><use href="#i-plus"></use></svg>Neue Pflanze</button>
       </div>
     </div>
     <div class="search-box">
@@ -86,66 +98,77 @@
     <div id="searchResults" class="search-results"><div class="empty-hint">Lade Pflanzendaten …</div></div>
   </section>
 
-  <!-- MITTLERE SPALTE: Ausgewählte Pflanzen + Tabelle -->
+  <!-- MITTLERE SPALTE: Auswahl + Tabelle -->
   <section id="center-panel">
-    <div class="panel-header">
+    <div class="panel-header selection-header">
       <h2><svg class="icon"><use href="#i-list"></use></svg>Ausgewählte Pflanzen</h2>
       <div class="panel-actions">
         <span id="selectionCount" class="count-badge">0 Pflanzen</span>
-        <button id="btnSaveList" class="save-list-btn" title="Aktuelle Auswahl als Liste speichern"><svg class="icon"><use href="#i-save"></use></svg>Liste speichern</button>
-        <button id="btnClearSelection" title="Alle entfernen">Alle leeren</button>
+        <button id="btnSaveList" class="save-list-btn" title="Aktuelle Auswahl als Liste speichern"><svg class="icon"><use href="#i-save"></use></svg>Als Liste speichern</button>
+        <button id="btnClearSelection" title="Alle aus der Auswahl entfernen">Alle leeren</button>
       </div>
     </div>
     <div id="selectionList" class="selection-list">
-      <div class="empty-hint">Noch keine Pflanzen ausgewählt. Suche oben und klicke auf eine Pflanze, um sie hinzuzufügen.</div>
+      <div class="empty-hint">Noch keine Pflanzen ausgewählt. Lade oben eine Liste oder suche links und klicke auf einen Treffer.</div>
     </div>
 
     <div class="table-section">
-      <div class="panel-header">
+      <div class="panel-header table-header">
         <h2><svg class="icon"><use href="#i-table"></use></svg>Ergebnistabelle</h2>
-        <div class="panel-actions">
+        <div class="panel-actions export-actions">
           <button id="btnCopyTable" class="copy-btn" title="Tabelle in Zwischenablage kopieren (für Word)"><svg class="icon"><use href="#i-copy"></use></svg>Tabelle kopieren</button>
-          <button id="btnCopyTsv" title="Als Tab-getrennt kopieren (Alternative)">TSV kopieren</button>
+          <button id="btnCopyTsv" title="Als Tab-getrennt kopieren (Alternative)">TSV</button>
+          <span class="actions-divider" aria-hidden="true"></span>
+          <button id="btnExportCsv" title="Tabelle als CSV exportieren"><svg class="icon"><use href="#i-file"></use></svg>CSV</button>
+          <button id="btnExportExcel" class="excel-btn" title="Tabelle als Excel exportieren (ein Tabellenblatt pro Biotoptyp)"><svg class="icon"><use href="#i-download"></use></svg>Excel</button>
         </div>
       </div>
-      <div id="tableContainer" class="table-container"><div class="empty-hint">Lade Pflanzendaten …</div></div>
+      <div id="tableContainer" class="table-container"><div class="empty-hint">Wähle Pflanzen aus – dann erscheint hier die Tabelle mit den Spalten aus dem Profil rechts.</div></div>
     </div>
   </section>
 
-  <!-- RECHTE SPALTE: Kategorien + Profile + Verlauf -->
+  <!-- RECHTE SPALTE: Profile + Spalten + Verlauf -->
   <section id="right-panel">
     <div class="panel-header">
-      <h2><svg class="icon"><use href="#i-sliders"></use></svg>Kategorien / Spalten</h2>
-      <div class="panel-actions">
-        <button id="btnShowHiddenCategories" title="Ausgeblendete Kategorien wieder anzeigen" style="display:none"><svg class="icon"><use href="#i-undo"></use></svg>Einblenden</button>
-        <button id="btnAllCategories" title="Alle an">Alle</button>
-        <button id="btnNoCategories" title="Alle aus">Keine</button>
-      </div>
+      <h2><svg class="icon"><use href="#i-sliders"></use></svg>Profil &amp; Spalten</h2>
     </div>
-    <div id="categorySearchBox" class="search-box small">
-      <input type="text" id="categorySearch" placeholder="Kategorie suchen…" autocomplete="off">
-    </div>
-    <div id="categoryList" class="category-list" title="Drag & Drop zum Sortieren"></div>
 
     <!-- Profile -->
-    <div class="sub-section">
-      <h3><svg class="icon"><use href="#i-save"></use></svg>Kategorie-Profile</h3>
-      <div class="profile-bar">
-        <input type="text" id="profileName" placeholder="Profilname…" list="profileList">
-        <datalist id="profileList"></datalist>
-        <button id="btnSaveProfile" title="Profil speichern">Speichern</button>
-        <button id="btnLoadProfile" title="Profil laden">Laden</button>
-        <button id="btnDeleteProfile" title="Profil löschen" aria-label="Profil löschen"><svg class="icon"><use href="#i-trash"></use></svg></button>
+    <div class="profile-section">
+      <h3><svg class="icon"><use href="#i-save"></use></svg>Berichtsprofil</h3>
+      <div class="profile-select-row">
+        <select id="profileSelect" title="Berichtsprofil auswählen"></select>
       </div>
       <div id="profileInfo" class="profile-info"></div>
+      <div class="profile-manage">
+        <input type="text" id="profileName" placeholder="Eigene Auswahl speichern als…" list="profileList" autocomplete="off">
+        <datalist id="profileList"></datalist>
+        <button id="btnSaveProfile" title="Aktuelle Spaltenauswahl als Profil speichern">Speichern</button>
+        <button id="btnDeleteProfile" title="Ausgewähltes Profil löschen" aria-label="Profil löschen"><svg class="icon"><use href="#i-trash"></use></svg></button>
+      </div>
+    </div>
+
+    <!-- Spalten -->
+    <div class="columns-section">
+      <div class="sub-header">
+        <h3>Spalten</h3>
+        <div class="sub-actions">
+          <button id="btnShowHiddenCategories" title="Ausgeblendete Kategorien wieder anzeigen" style="display:none"><svg class="icon"><use href="#i-undo"></use></svg>Einblenden</button>
+          <button id="btnAllCategories" title="Alle Spalten an">Alle</button>
+          <button id="btnNoCategories" title="Alle Spalten aus">Keine</button>
+        </div>
+      </div>
+      <div id="categorySearchBox" class="search-box small">
+        <input type="text" id="categorySearch" placeholder="Spalte suchen…" autocomplete="off">
+      </div>
+      <div id="categoryList" class="category-list" title="Drag & Drop zum Sortieren"></div>
     </div>
 
     <!-- Verlauf -->
-    <div class="sub-section">
-      <h3><svg class="icon"><use href="#i-history"></use></svg>Verlauf</h3>
+    <details class="history-section">
+      <summary><svg class="icon"><use href="#i-history"></use></svg>Verlauf</summary>
       <div id="historyList" class="history-list"></div>
-    </div>
-
+    </details>
   </section>
 
 </main>
@@ -153,8 +176,11 @@
 <!-- Hidden file input for import -->
 <input type="file" id="fileInput" accept=".json" style="display:none">
 
+<!-- Toast-Benachrichtigungen -->
+<div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
 <!-- Problemmeldung (unten rechts) -->
-<button id="btnReportProblem" class="problem-fab" type="button" title="Problem oder Wunsch melden"><svg class="icon"><use href="#i-bug"></use></svg><span>Problem / Wunsch melden</span></button>
+<button id="btnReportProblem" class="problem-fab" type="button" title="Problem oder Wunsch melden"><svg class="icon"><use href="#i-bug"></use></svg><span>Problem / Wunsch</span></button>
 <div id="problemModal" class="problem-modal" hidden>
   <div class="problem-modal-card" role="dialog" aria-modal="true" aria-labelledby="problemModalTitle">
     <button id="btnProblemClose" class="problem-close" type="button" aria-label="Schließen"><svg class="icon"><use href="#i-close"></use></svg></button>
@@ -180,12 +206,23 @@
     <h3 id="listEditTitle">Liste prüfen &amp; bearbeiten</h3>
     <p class="problem-hint" id="listEditHint">Erkannte Pflanzen prüfen, Biotoptyp zuordnen, falsche Einträge korrigieren oder entfernen.</p>
     <div class="list-edit-toolbar">
-      <input id="listEditSearch" class="modal-input" type="text" placeholder="Pflanze suchen (hinzufügen oder Eintrag ersetzen) …" autocomplete="off">
-      <input id="listEditBiotop" class="modal-input" type="text" placeholder="Biotoptyp für neue Einträge (z. B. Biotoptyp 1 Wald)" autocomplete="off">
+      <div class="toolbar-field grow">
+        <label class="field-label" for="listEditSearch">Pflanze suchen – hinzufügen oder markierten Eintrag ersetzen</label>
+        <input id="listEditSearch" class="modal-input" type="text" placeholder="Name oder Code eingeben …" autocomplete="off">
+      </div>
+      <div class="toolbar-field">
+        <label class="field-label" for="listEditBiotop">Biotoptyp für neue Einträge</label>
+        <input id="listEditBiotop" class="modal-input" type="text" list="biotoptypList" placeholder="z. B. Biotoptyp 1 Wald" autocomplete="off">
+        <datalist id="biotoptypList"></datalist>
+      </div>
     </div>
     <div id="listEditSearchResults" class="list-edit-results"></div>
     <div id="listEditItems" class="list-edit-items"></div>
-    <div id="listEditStatus" class="problem-status"></div>
+    <div class="problem-actions list-edit-footer">
+      <div id="listEditStatus" class="problem-status"></div>
+      <span style="flex:1"></span>
+      <button id="btnListEditDone" type="button" class="primary">Fertig</button>
+    </div>
   </div>
 </div>
 
