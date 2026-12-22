@@ -55,15 +55,24 @@ const State = {
   listBiotopMap: {},    // Biotoptyp je Listeneintrag (edv:… / code:…)
   listEdit: { listId: null, items: [], replaceIndex: null },
   profileLabels: {},    // Spaltenüberschriften des aktiven Profils {key: label}
+  tablePage: 1,         // Aktuelle Seite der Ergebnistabelle (große Listen)
+  tablePageSize: 100,   // Zeilen pro Seite
+  tableShowAll: false,  // Alle Zeilen anzeigen (statt Seiten)
+  showAllSelectionChips: false, // Alle Auswahl-Chips anzeigen
+  fullDataLoaded: false, // Volle Datenbank (alle Felder) geladen?
 };
+
+// Große Listen werden seitenweise gerendert (DOM-/Scroll-Performance)
+const TABLE_PAGINATE_THRESHOLD = 300;
+const SELECTION_CHIP_LIMIT = 100;
 
 // Basis-Kategorien (vor dem Einmischen benutzerdefinierter Kategorien)
 const CATEGORIES_BASE_KEYS = new Set(CATEGORIES.map(c => c.key));
 
 // ===== INIT =====
 function init() {
-  // Datenbank und gemeinsamen Zustand parallel laden (schnellerer Start)
-  Promise.all([loadPlantsAsync(), fetchSharedState()]).then(([, sharedState]) => {
+  // 1) Kompakter Suchindex + gemeinsamer Zustand zuerst laden -> UI/Suche sofort nutzbar
+  Promise.all([loadPlantsIndex(), fetchSharedState()]).then(([, sharedState]) => {
     State.profiles = loadProfiles();
     applySharedState(sharedState);
     applyStoredImports();
@@ -83,13 +92,28 @@ function init() {
 
     // Event Listener
     setupEventListeners();
+
+    // 2) Volle Datenbank im Hintergrund nachladen und Ansicht aktualisieren
+    loadPlantsFull().then(() => {
+      State.fullDataLoaded = true;
+      applySharedState(State.sharedState);
+      applyStoredImports();
+      renderSelection();
+      renderTable();
+      renderSearchResults(document.getElementById('searchInput')?.value || '');
+      updatePlantCount();
+      if (State.renderListOpenModal) State.renderListOpenModal();
+    }).catch(() => {});
   });
 }
 
 function updatePlantCount() {
   // Zeige Pflanzenanzahl in der UI
   const hint = document.getElementById('search-hint');
-  if (hint) {
+  if (!hint) return;
+  if (!State.fullDataLoaded) {
+    hint.innerHTML = `Suche bereit (${State.plants.length} Arten im Index) – vollständige Datenbank wird im Hintergrund geladen …`;
+  } else {
     hint.innerHTML = `${State.plants.length} Pflanzen in der Datenbank. Tipp: 3 Buchstaben Gattung + 3 Buchstaben Art, z.B. <code>Pruavi</code> = Prunus avium`;
   }
 }
@@ -100,7 +124,21 @@ function updatePlantCount() {
 // hinzugefügten oder geänderten Pflanzen (pflanzenInfo_imports).
 const IMPORTS_STORAGE_KEY = 'pflanzenInfo_imports';
 
-function loadPlantsAsync() {
+function loadPlantsIndex() {
+  return fetch('data/plants_index.json')
+    .then(r => {
+      if (!r.ok) throw new Error('Index nicht gefunden');
+      return r.json();
+    })
+    .then(data => {
+      State.plants = data;
+      State.fullDataLoaded = false;
+      console.log(`Suchindex geladen: ${State.plants.length} Pflanzen`);
+    })
+    .catch(() => loadPlantsFull());
+}
+
+function loadPlantsFull() {
   return new Promise((resolve) => {
     const DB_VERSION = '2024-karrer-v8-shared';
     const storedVersion = localStorage.getItem('pflanzenInfo_dbVersion');
@@ -115,7 +153,6 @@ function loadPlantsAsync() {
     // Alte, zu große Komplettkopie entfernen (blockiert sonst localStorage)
     try { localStorage.removeItem('pflanzenInfo_plants'); } catch(e) {}
 
-    // 1. Datenbankdatei laden
     fetch('data/flora_austriaca_full.json')
       .then(r => {
         if (!r.ok) throw new Error('Datei nicht gefunden');
@@ -123,17 +160,24 @@ function loadPlantsAsync() {
       })
       .then(data => {
         State.plants = data;
+        State.fullDataLoaded = true;
         console.log(`Geladen aus flora_austriaca_full.json: ${State.plants.length} Pflanzen`);
         try { localStorage.setItem('pflanzenInfo_dbVersion', DB_VERSION); } catch(e) {}
         resolve();
       })
       .catch(() => {
-        // 2. Fallback: Beispieldaten aus data.js
+        // Fallback: Beispieldaten aus data.js
         console.log('Fallback auf Beispieldaten');
         State.plants = [...SAMPLE_PLANTS];
+        State.fullDataLoaded = true;
         resolve();
       });
   });
+}
+
+// Kompatibilität für bestehende Aufrufer (z.B. Zellbearbeitung)
+function loadPlantsAsync() {
+  return loadPlantsFull();
 }
 
 /**
@@ -605,15 +649,31 @@ function renderSelection() {
     return;
   }
   const plants = getSelectedPlants();
-  container.innerHTML = plants.map(p => `
+  const limit = State.showAllSelectionChips ? plants.length : SELECTION_CHIP_LIMIT;
+  const shown = plants.slice(0, limit);
+  const hiddenCount = plants.length - shown.length;
+  let html = shown.map(p => `
     <div class="selection-item">
       <div>
-        <span class="sel-name">${p.scientificName}</span>
-        <span class="sel-meta">${p.code}${p.germanName ? ' · ' + p.germanName.split(',')[0] : ''}</span>
+        <span class="sel-name">${escapeHtml(p.scientificName)}</span>
+        <span class="sel-meta">${escapeHtml(p.code || '')}${p.germanName ? ' · ' + escapeHtml(p.germanName.split(',')[0]) : ''}</span>
       </div>
       <button data-code="${escapeHtml(p.code || '')}" title="Entfernen">✕</button>
     </div>
   `).join('');
+  if (plants.length > SELECTION_CHIP_LIMIT) {
+    html += hiddenCount > 0
+      ? `<button type="button" class="selection-more" data-action="show-all-chips">… und ${hiddenCount} weitere anzeigen</button>`
+      : `<button type="button" class="selection-more" data-action="show-less-chips">Nur erste ${SELECTION_CHIP_LIMIT} anzeigen</button>`;
+  }
+  container.innerHTML = html;
+  const moreBtn = container.querySelector('button.selection-more');
+  if (moreBtn) {
+    moreBtn.addEventListener('click', () => {
+      State.showAllSelectionChips = moreBtn.dataset.action === 'show-all-chips';
+      renderSelection();
+    });
+  }
 }
 
 // --- Kategorien-Liste ---
@@ -713,20 +773,7 @@ function setupCategoryDragDrop(container) {
 }
 
 // --- Ergebnistabelle ---
-function renderTable() {
-  const container = document.getElementById('tableContainer');
-  const plants = getSelectedPlants();
-  const cats = getEnabledOrderedCategories();
-
-  if (plants.length === 0) {
-    container.innerHTML = '<div class="empty-hint">Wähle Pflanzen aus, um die Tabelle zu sehen.</div>';
-    return;
-  }
-  if (cats.length === 0) {
-    container.innerHTML = '<div class="empty-hint">Wähle mindestens eine Kategorie/Spalte aus.</div>';
-    return;
-  }
-
+function buildTableMarkup(plants, cats) {
   // Spalten-Metadaten einmal vorbereiten (statt pro Zelle neu)
   const colMeta = cats.map(c => {
     const isCustom = !CATEGORIES_BASE_KEYS.has(c.key);
@@ -744,11 +791,9 @@ function renderTable() {
     };
   });
 
-  // Header
   const headerCells = colMeta.map(m => `<th title="${escapeHtml(m.srcName)}">${escapeHtml(catLabel(m.c))}</th>`).join('');
   const headerRow = `<tr>${headerCells}</tr>`;
 
-  // Body
   const bodyRows = plants.map(p => {
     const rowCode = escapeHtml(p.code || '');
     const rowEdv = escapeHtml(p.edvCode || '');
@@ -801,7 +846,81 @@ function renderTable() {
     return `<tr>${cells}</tr>`;
   }).join('');
 
-  container.innerHTML = `<table class="result-table">${headerRow}${bodyRows}</table>`;
+  return `<table class="result-table">${headerRow}${bodyRows}</table>`;
+}
+
+function renderTablePager(total, usePaging, start, end) {
+  const pager = document.getElementById('tablePager');
+  if (!pager) return;
+  if (total <= TABLE_PAGINATE_THRESHOLD) {
+    pager.hidden = true;
+    pager.innerHTML = '';
+    return;
+  }
+  pager.hidden = false;
+  const size = State.tablePageSize || 100;
+  const totalPages = Math.max(1, Math.ceil(total / size));
+  const sizes = [100, 250, 500].map(n =>
+    `<option value="${n}"${n === size ? ' selected' : ''}>${n} pro Seite</option>`
+  ).join('');
+  if (usePaging) {
+    pager.innerHTML = `
+      <span class="pager-info">Zeige ${start + 1}–${end} von ${total} Pflanzen</span>
+      <button type="button" data-page-action="prev" ${State.tablePage <= 1 ? 'disabled' : ''}>‹ Zurück</button>
+      <span>Seite ${State.tablePage} / ${totalPages}</span>
+      <button type="button" data-page-action="next" ${State.tablePage >= totalPages ? 'disabled' : ''}>Weiter ›</button>
+      <select id="tablePageSize" title="Zeilen pro Seite">${sizes}</select>
+      <span class="pager-spacer"></span>
+      <button type="button" class="pager-all" data-page-action="all" title="Alle Zeilen auf einmal anzeigen (bei sehr großen Listen ggf. langsamer)">Alle ${total} anzeigen</button>`;
+  } else {
+    pager.innerHTML = `
+      <span class="pager-info">Alle ${total} Pflanzen werden angezeigt</span>
+      <span class="pager-spacer"></span>
+      <button type="button" data-page-action="paginate">Seitenweise anzeigen</button>`;
+  }
+}
+
+function renderTable() {
+  const container = document.getElementById('tableContainer');
+  const plants = getSelectedPlants();
+  const cats = getEnabledOrderedCategories();
+
+  if (plants.length === 0) {
+    const pager = document.getElementById('tablePager');
+    if (pager) { pager.hidden = true; pager.innerHTML = ''; }
+    container.innerHTML = '<div class="empty-hint">Wähle Pflanzen aus, um die Tabelle zu sehen.</div>';
+    return;
+  }
+  if (cats.length === 0) {
+    const pager = document.getElementById('tablePager');
+    if (pager) { pager.hidden = true; pager.innerHTML = ''; }
+    container.innerHTML = '<div class="empty-hint">Wähle mindestens eine Kategorie/Spalte aus.</div>';
+    return;
+  }
+
+  const total = plants.length;
+  const usePaging = total > TABLE_PAGINATE_THRESHOLD && !State.tableShowAll;
+  let displayPlants = plants;
+  let start = 0;
+  let end = total;
+  if (total > TABLE_PAGINATE_THRESHOLD) {
+    const size = State.tablePageSize || 100;
+    const totalPages = Math.max(1, Math.ceil(total / size));
+    if (State.tablePage > totalPages) State.tablePage = totalPages;
+    if (State.tablePage < 1) State.tablePage = 1;
+    if (usePaging) {
+      start = (State.tablePage - 1) * size;
+      end = Math.min(start + size, total);
+      displayPlants = plants.slice(start, end);
+    }
+  }
+  renderTablePager(total, usePaging, start, end);
+
+  container.innerHTML = buildTableMarkup(displayPlants, cats);
+  if (!usePaging && total > TABLE_PAGINATE_THRESHOLD) {
+    const table = container.querySelector('table.result-table');
+    if (table) table.classList.add('all-rows');
+  }
 
   // Quelle-Legende aktualisieren
   renderSourceLegend();
@@ -1046,15 +1165,18 @@ function updateProfileDatalist() {
  * Word interpretiert kopiertes HTML als formatierte Tabelle.
  */
 async function copyTableAsHTML() {
-  const table = document.querySelector('.result-table');
-  if (!table) {
+  const plants = getSelectedPlants();
+  const cats = getEnabledOrderedCategories();
+  if (plants.length === 0 || cats.length === 0) {
     alert('Keine Tabelle zum Kopieren vorhanden.');
     return;
   }
   try {
-    // Klone die Tabelle und entferne Inline-Stile für saubere Word-Übernahme
-    const clone = table.cloneNode(true);
-    const html = '<table border="1" cellspacing="0" cellpadding="4" style="border-collapse:collapse;">' + clone.innerHTML + '</table>';
+    // Immer ALLE ausgewählten Pflanzen kopieren (auch wenn die Tabelle seitenweise angezeigt wird)
+    const fullTable = document.createElement('div');
+    fullTable.innerHTML = buildTableMarkup(plants, cats);
+    const table = fullTable.querySelector('table');
+    const html = '<table border="1" cellspacing="0" cellpadding="4" style="border-collapse:collapse;">' + table.innerHTML + '</table>';
 
     const blobHtml = new Blob([html], { type: 'text/html' });
     const blobText = new Blob([tableToText()], { type: 'text/plain' });
@@ -1331,6 +1453,9 @@ function loadListById(listId, silent) {
         }
       }
       State.selection = codes;
+      State.tablePage = 1;
+      State.tableShowAll = false;
+      State.showAllSelectionChips = false;
       updateListSelect();
       addHistoryEntry();
       renderSelection();
@@ -1439,6 +1564,32 @@ function setupEventListeners() {
   // Excel Export
   const btnExcel = document.getElementById('btnExportExcel');
   if (btnExcel) btnExcel.addEventListener('click', exportExcel);
+
+  // Tabellen-Paginierung (große Listen)
+  const pager = document.getElementById('tablePager');
+  if (pager) {
+    pager.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-page-action]');
+      if (!btn) return;
+      const action = btn.dataset.pageAction;
+      if (action === 'prev') State.tablePage = Math.max(1, State.tablePage - 1);
+      else if (action === 'next') State.tablePage += 1;
+      else if (action === 'all') State.tableShowAll = true;
+      else if (action === 'paginate') State.tableShowAll = false;
+      renderTable();
+      const tc = document.getElementById('tableContainer');
+      if (tc) tc.scrollTop = 0;
+    });
+    pager.addEventListener('change', (e) => {
+      if (e.target && e.target.id === 'tablePageSize') {
+        State.tablePageSize = Number(e.target.value) || 100;
+        State.tablePage = 1;
+        renderTable();
+        const tc = document.getElementById('tableContainer');
+        if (tc) tc.scrollTop = 0;
+      }
+    });
+  }
 
   // Profile
   document.getElementById('btnSaveProfile').addEventListener('click', () => {

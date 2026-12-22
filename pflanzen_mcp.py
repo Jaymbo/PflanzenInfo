@@ -3330,7 +3330,7 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
         ".txt": "text/plain; charset=utf-8",
         ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     }
-    _STATIC_ALLOWED_FILES = {"index.html", "favicon.svg", "data/flora_austriaca_full.json"}
+    _STATIC_ALLOWED_FILES = {"index.html", "favicon.svg", "data/flora_austriaca_full.json", "data/plants_index.json"}
 
     def _send_bytes(self, status: int, body: bytes, content_type: str,
                     cache: str = "no-cache", head_only: bool = False,
@@ -3469,8 +3469,16 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
             return
         etag = '"' + format(st.st_mtime_ns, "x") + "-" + format(st.st_size, "x") + '"'
         extra = {"ETag": etag, "Vary": "Accept-Encoding"}
+        if rel == "index.html":
+            cache_policy = "no-cache"
+        elif rel in ("data/flora_austriaca_full.json", "data/plants_index.json"):
+            cache_policy = "public, max-age=86400, stale-while-revalidate=604800"
+        elif rel.startswith(("js/", "css/")) or rel == "favicon.svg":
+            cache_policy = "public, max-age=3600, stale-while-revalidate=86400"
+        else:
+            cache_policy = "no-cache"
         if (self.headers.get("If-None-Match") or "").strip() == etag:
-            self._send_bytes(HTTPStatus.NOT_MODIFIED, b"", "", cache="no-cache",
+            self._send_bytes(HTTPStatus.NOT_MODIFIED, b"", "", cache=cache_policy,
                              head_only=head_only, extra_headers=extra)
             return
         ctype = self._STATIC_TYPES.get(target.suffix.lower(), "application/octet-stream")
@@ -3495,7 +3503,7 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
             except OSError:
                 self._send_bytes(HTTPStatus.INTERNAL_SERVER_ERROR, b"Error", "text/plain; charset=utf-8", head_only=head_only)
                 return
-        self._send_bytes(HTTPStatus.OK, body, ctype, cache="no-cache",
+        self._send_bytes(HTTPStatus.OK, body, ctype, cache=cache_policy,
                          head_only=head_only, extra_headers=extra)
 
     def _send_download(self, body: bytes, filename: str) -> None:

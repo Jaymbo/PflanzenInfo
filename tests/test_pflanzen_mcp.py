@@ -762,6 +762,24 @@ class PflanzenStaticHttpTest(unittest.TestCase):
         self.assertEqual(status, 304)
         self.assertEqual(body, b"")
 
+    def test_plants_index_and_cache_headers(self):
+        status, ctype, body = self.get("/data/plants_index.json")
+        self.assertEqual(status, 200)
+        self.assertIn("application/json", ctype)
+        data = json.loads(body)
+        self.assertGreater(len(data), 1000)
+        self.assertIn("scientificName", data[0])
+        # Statische Assets/Index mit Cache-Header, HTML ohne langes Caching
+        req = urllib.request.Request(self.base + "/js/app.js")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertIn("max-age=", resp.headers.get("Cache-Control", ""))
+        req = urllib.request.Request(self.base + "/data/plants_index.json")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertIn("max-age=86400", resp.headers.get("Cache-Control", ""))
+        req = urllib.request.Request(self.base + "/")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-cache")
+
     def test_static_app_and_state(self):
         status, ctype, body = self.get("/")
         self.assertEqual(status, 200)
