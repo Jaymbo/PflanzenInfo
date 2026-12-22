@@ -687,6 +687,42 @@ class PflanzenStaticHttpTest(unittest.TestCase):
         status, _, _ = self.get("/mcp")
         self.assertEqual(status, 405)
 
+    def test_problem_report_and_resolve(self):
+        # Web-Formular meldet ein Problem
+        status, payload = http_post(self.base + "/api/problems", {
+            "text": "Der Wert bei Corave stimmt nicht.",
+            "page": "http://example/page",
+        })
+        self.assertEqual(status, 201)
+        self.assertTrue(payload["ok"])
+        pid = payload["id"]
+        self.assertTrue(pid.startswith("p_"))
+
+        # Leere Meldung -> 400
+        status, _ = http_post(self.base + "/api/problems", {"text": "   "})
+        self.assertEqual(status, 400)
+
+        # MCP: offene Probleme abrufen
+        status, payload = http_post(self.base + "/mcp", call("pflanzen_get_problems", {}, 1))
+        self.assertEqual(status, 200)
+        data = json.loads(payload["result"]["content"][0]["text"])
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(data["problems"][0]["id"], pid)
+        self.assertEqual(data["problems"][0]["text"], "Der Wert bei Corave stimmt nicht.")
+
+        # MCP: Problem als gelöst markieren
+        status, payload = http_post(self.base + "/mcp", call(
+            "pflanzen_resolve_problem", {"id": pid, "note": "behoben"}, 2
+        ))
+        self.assertEqual(status, 200)
+        res = json.loads(payload["result"]["content"][0]["text"])
+        self.assertTrue(res["resolved"])
+        self.assertEqual(res["problem"]["status"], "resolved")
+
+        status, payload = http_post(self.base + "/mcp", call("pflanzen_get_problems", {}, 3))
+        data = json.loads(payload["result"]["content"][0]["text"])
+        self.assertEqual(data["count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

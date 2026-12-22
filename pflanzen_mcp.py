@@ -52,12 +52,13 @@ import tempfile
 import threading
 import time
 import unicodedata
+import uuid
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 try:  # Datei-Lock zwischen mehreren Prozessen (Linux/macOS); Windows: nur Thread-Lock
     import fcntl  # type: ignore
@@ -68,6 +69,7 @@ BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_DATA_FILE = BASE_DIR / "data" / "flora_austriaca_full.json"
 DEFAULT_LIST_FILE = BASE_DIR / "data" / "ki_liste.json"
 DEFAULT_STATE_FILE = BASE_DIR / "data" / "shared_state.json"
+DEFAULT_PROBLEMS_FILE = BASE_DIR / "data" / "problems.json"
 # Unterstützte MCP-Protokollversionen (neueste zuerst). Die Tools dieses
 # Servers nutzen nur Basisfunktionen, die in allen diesen Revisionen gleich
 # funktionieren. Beim initialize wird die Version des Clients übernommen,
@@ -315,6 +317,82 @@ class SharedStore:
             return (st.st_mtime_ns, st.st_size)
         except OSError:
             return (0, 0)
+
+
+class ProblemsStore:
+    """Speichert gemeldete Probleme (Web-Formular) atomar als JSON."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.RLock()
+
+    def load(self) -> Dict[str, Any]:
+        if not self.path.is_file():
+            return {"updatedAt": None, "problems": []}
+        try:
+            with self.path.open("r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError) as err:
+            raise ValueError(f"Problemmeldungen konnten nicht gelesen werden: {err}")
+        if not isinstance(data, dict) or not isinstance(data.get("problems"), list):
+            return {"updatedAt": None, "problems": []}
+        return data
+
+    def save(self, data: Dict[str, Any]) -> str:
+        updated_at = now_iso()
+        data["updatedAt"] = updated_at
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".problems_", suffix=".tmp", dir=str(self.path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+            try:
+                os.chmod(tmp_name, 0o644)
+            except OSError:
+                pass
+            os.replace(tmp_name, self.path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        return updated_at
+
+    def update(self, fn):
+        with self._lock:
+            lock_fh = None
+            try:
+                if fcntl is not None:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    lock_fh = open(self.path.with_name(self.path.name + ".lock"), "a+")
+                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+                data = self.load()
+                result = fn(data)
+                self.save(data)
+                return result
+            finally:
+                if lock_fh is not None:
+                    try:
+                        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                    lock_fh.close()
+
+    def add(self, text: str, page: str = "") -> Dict[str, Any]:
+        def apply(data: Dict[str, Any]) -> Dict[str, Any]:
+            problem = {
+                "id": "p_" + uuid.uuid4().hex[:10],
+                "createdAt": now_iso(),
+                "text": text,
+                "page": page,
+                "status": "open",
+                "source": "web",
+            }
+            data.setdefault("problems", []).append(problem)
+            return problem
+        return self.update(apply)
 
 
 class PlantDatabase:
@@ -637,11 +715,13 @@ class PflanzenService:
     """Tool-Implementierung, unabhängig von der JSON-RPC-Transport-Schicht."""
 
     def __init__(self, data_file: Path, list_file: Path,
-                 state_file: Optional[Path] = None) -> None:
+                 state_file: Optional[Path] = None,
+                 problems_file: Optional[Path] = None) -> None:
         self.data_file = data_file
         self.list_file = list_file
         self.state_file = state_file or DEFAULT_STATE_FILE
         self.store = SharedStore(self.state_file)
+        self.problems_store = ProblemsStore(problems_file or DEFAULT_PROBLEMS_FILE)
         self.list_mirror = ListStore(list_file)
         self._db: Optional[PlantDatabase] = None
         self._db_sig: Optional[Tuple[int, int]] = None
@@ -1548,6 +1628,35 @@ class PflanzenService:
             })
         return {"lists_checked": len(results), "all_ok": all(r["missing_count"] == 0 for r in results), "lists": results}
 
+    def tool_get_problems(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        status = args.get("status", "open")
+        if status is not None and not isinstance(status, str):
+            raise ValueError("'status' muss ein Text sein ('open', 'resolved' oder 'all').")
+        data = self.problems_store.load()
+        problems = [p for p in data.get("problems", []) if isinstance(p, dict)]
+        if status and status != "all":
+            problems = [p for p in problems if p.get("status", "open") == status]
+        return {"count": len(problems), "updatedAt": data.get("updatedAt"), "problems": problems}
+
+    def tool_resolve_problem(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        problem_id = args.get("id")
+        if not isinstance(problem_id, str) or not problem_id.strip():
+            raise ValueError("'id' muss eine Problem-ID sein.")
+        note = args.get("note") or ""
+        if not isinstance(note, str):
+            raise ValueError("'note' muss ein Text sein.")
+
+        def apply(data: Dict[str, Any]) -> Dict[str, Any]:
+            for p in data.get("problems", []):
+                if isinstance(p, dict) and p.get("id") == problem_id:
+                    p["status"] = "resolved"
+                    p["resolvedAt"] = now_iso()
+                    if note:
+                        p["resolution"] = note.strip()[:2000]
+                    return {"resolved": True, "problem": p}
+            raise ValueError(f"Problem '{problem_id}' nicht gefunden.")
+        return self.problems_store.update(apply)
+
     def tool_info(self, args: Dict[str, Any]) -> Dict[str, Any]:
         state = self.store.load()
         db = self.db
@@ -1922,6 +2031,33 @@ def list_tools() -> Dict[str, Any]:
                 },
             },
             {
+                "name": "pflanzen_get_problems",
+                "description": (
+                    "Gibt gemeldete Probleme aus dem Web-Formular zurück "
+                    "(Standard: offene Probleme; status='all' für alle)."
+                ),
+                "annotations": {"readOnlyHint": True},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "status": {"type": "string", "enum": ["open", "resolved", "all"], "default": "open"},
+                    },
+                },
+            },
+            {
+                "name": "pflanzen_resolve_problem",
+                "description": "Markiert ein gemeldetes Problem als gelöst (mit optionaler Notiz).",
+                "annotations": {"readOnlyHint": False, "destructiveHint": False},
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "Problem-ID, z.B. p_1a2b3c4d5e"},
+                        "note": {"type": "string", "description": "Optionale Notiz zur Lösung"},
+                    },
+                    "required": ["id"],
+                },
+            },
+            {
                 "name": "pflanzen_info",
                 "description": "Übersicht: Anzahl Pflanzen, benutzerdefinierte Kategorien, Listen und letzte Änderung.",
                 "annotations": {"readOnlyHint": True},
@@ -1954,6 +2090,8 @@ class MCPHandler:
             "pflanzen_get_missing_values": self.service.tool_get_missing_values,
             "pflanzen_check_values": self.service.tool_check_values,
             "pflanzen_validate_lists": self.service.tool_validate_lists,
+            "pflanzen_get_problems": self.service.tool_get_problems,
+            "pflanzen_resolve_problem": self.service.tool_resolve_problem,
             "pflanzen_info": self.service.tool_info,
         }
 
@@ -2083,6 +2221,17 @@ def resolve_state_file(cli_value: Optional[str], list_cli: Optional[str]) -> Pat
     return DEFAULT_STATE_FILE
 
 
+def resolve_problems_file(cli_value: Optional[str], list_cli: Optional[str]) -> Path:
+    if cli_value:
+        return Path(cli_value)
+    env_value = os.environ.get("PFLANZEN_PROBLEMS_FILE")
+    if env_value:
+        return Path(env_value)
+    if list_cli:
+        return Path(list_cli).parent / "problems.json"
+    return DEFAULT_PROBLEMS_FILE
+
+
 def resolve_auth_token(cli_value: Optional[str]) -> Optional[str]:
     if cli_value:
         return cli_value
@@ -2160,6 +2309,7 @@ class MCPHttpServer(ThreadingHTTPServer):
         static_dir: Optional[Path] = None,
         state_file: Optional[Path] = None,
         list_file: Optional[Path] = None,
+        problems_file: Optional[Path] = None,
     ) -> None:
         self.mcp_handler = mcp_handler
         self.mcp_path = path
@@ -2169,6 +2319,7 @@ class MCPHttpServer(ThreadingHTTPServer):
         self.static_dir = static_dir
         self.state_file = state_file
         self.list_file = list_file
+        self.problems_file = problems_file
         super().__init__(server_address, handler_cls)
 
     def get_request(self):
@@ -2408,9 +2559,28 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
         ctype = self._STATIC_TYPES.get(target.suffix.lower(), "application/octet-stream")
         self._send_bytes(HTTPStatus.OK, body, ctype, cache="no-cache", head_only=head_only)
 
+    def _handle_get_problems(self) -> None:
+        """GET /api/problems?status=open|resolved|all – Problemmeldungen lesen."""
+        query = parse_qs(urlsplit(self.path).query)
+        status = (query.get("status") or ["open"])[0]
+        problems_file = self.mcp_server.problems_file or DEFAULT_PROBLEMS_FILE
+        try:
+            data = ProblemsStore(problems_file).load()
+        except Exception:
+            data = {"updatedAt": None, "problems": []}
+        problems = [p for p in data.get("problems", []) if isinstance(p, dict)]
+        if status and status != "all":
+            problems = [p for p in problems if p.get("status", "open") == status]
+        self._send_payload(HTTPStatus.OK, {
+            "count": len(problems), "updatedAt": data.get("updatedAt"), "problems": problems,
+        }, {"Cache-Control": "no-store"})
+
     def do_GET(self) -> None:  # noqa: N802
         if self._request_path() == self.mcp_server.mcp_path:
             self._handle_unsupported_method()
+            return
+        if self._request_path() == "/api/problems":
+            self._handle_get_problems()
             return
         self._serve_static(head_only=False)
 
@@ -2425,7 +2595,54 @@ class MCPHttpRequestHandler(BaseHTTPRequestHandler):
     do_PUT = _handle_unsupported_method
     do_PATCH = _handle_unsupported_method
 
+    def _handle_report_problem(self) -> None:
+        """POST /api/problems – Problemmeldung aus dem Web-Formular speichern."""
+        content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if content_type and content_type != "application/json":
+            self._send_rpc_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, -32600,
+                                 "Content-Type muss application/json sein.")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            self._send_rpc_error(HTTPStatus.BAD_REQUEST, -32600, "Ungültiger Content-Length.")
+            return
+        if length <= 0 or length > 100_000:
+            self._send_rpc_error(HTTPStatus.BAD_REQUEST, -32600, "Ungültiger Request-Body.")
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_rpc_error(HTTPStatus.BAD_REQUEST, -32700, "Parse error")
+            return
+        if not isinstance(payload, dict):
+            self._send_rpc_error(HTTPStatus.BAD_REQUEST, -32600, "JSON-Objekt erwartet.")
+            return
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            self._send_rpc_error(HTTPStatus.BAD_REQUEST, -32602, "'text' darf nicht leer sein.")
+            return
+        text = text.strip()
+        if len(text) > 5000:
+            self._send_rpc_error(HTTPStatus.BAD_REQUEST, -32602, "'text' ist zu lang (max. 5000 Zeichen).")
+            return
+        page = payload.get("page") or ""
+        if not isinstance(page, str):
+            page = str(page)
+        page = page.strip()[:1000]
+        problems_file = self.mcp_server.problems_file or DEFAULT_PROBLEMS_FILE
+        try:
+            problem = ProblemsStore(problems_file).add(text, page)
+        except Exception as err:
+            print(f"pflanzen_mcp: Problemmeldung fehlgeschlagen: {err}", file=sys.stderr, flush=True)
+            self._send_rpc_error(HTTPStatus.INTERNAL_SERVER_ERROR, -32603, "Speichern fehlgeschlagen.")
+            return
+        self._send_payload(HTTPStatus.CREATED, {"ok": True, "id": problem["id"], "problem": problem})
+
     def do_POST(self) -> None:  # noqa: N802 (http.server-Namensschema)
+        if self._request_path() == "/api/problems":
+            self._handle_report_problem()
+            return
         if not self._check_common():
             return
 
@@ -2527,6 +2744,7 @@ def run_http(
     static_dir: Optional[Path] = None,
     state_file: Optional[Path] = None,
     list_file: Optional[Path] = None,
+    problems_file: Optional[Path] = None,
 ) -> int:
     """Startet den Streamable-HTTP-Server (blockiert bis Strg+C)."""
     normalized_path = "/" + path.strip("/")
@@ -2544,6 +2762,7 @@ def run_http(
         static_dir=static_dir,
         state_file=state_file,
         list_file=list_file,
+        problems_file=problems_file,
     )
     scheme = "https" if tls_context else "http"
     shown_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
@@ -2572,6 +2791,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--state-file", default=None,
         help="Gemeinsamer Zustand (Pflanzen/Kategorien/Werte/Listen; Standard: data/shared_state.json)",
+    )
+    parser.add_argument(
+        "--problems-file", default=None,
+        help="Gemeldete Probleme aus dem Web-Formular (Standard: data/problems.json)",
     )
     parser.add_argument(
         "--http", action="store_true",
@@ -2607,10 +2830,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     list_file = resolve_list_file(parsed.list_file)
     state_file = resolve_state_file(parsed.state_file, parsed.list_file)
+    problems_file = resolve_problems_file(parsed.problems_file, parsed.list_file)
     service = PflanzenService(
         data_file=Path(parsed.data_file),
         list_file=list_file,
         state_file=state_file,
+        problems_file=problems_file,
     )
     handler = MCPHandler(service)
 
@@ -2628,6 +2853,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 static_dir=None if parsed.no_static else Path(parsed.static_dir),
                 state_file=state_file,
                 list_file=list_file,
+                problems_file=problems_file,
             )
         except (OSError, ValueError) as err:
             print(f"pflanzen_mcp: HTTP-Server konnte nicht starten: {err}", file=sys.stderr, flush=True)

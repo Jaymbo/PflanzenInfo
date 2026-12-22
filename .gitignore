@@ -30,3 +30,6 @@ data/shared_state.json
 data/shared_state.json.lock
 shared_data/
 .env
+
+data/problems.json
+data/problems.json.lock

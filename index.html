@@ -117,6 +117,21 @@
 <!-- Hidden file input for import -->
 <input type="file" id="fileInput" accept=".json" style="display:none">
 
+<!-- Problemmeldung (unten rechts) -->
+<button id="btnReportProblem" class="problem-fab" type="button" title="Problem melden">🐞 Problem melden</button>
+<div id="problemModal" class="problem-modal" hidden>
+  <div class="problem-modal-card" role="dialog" aria-modal="true" aria-labelledby="problemModalTitle">
+    <h3 id="problemModalTitle">Problem melden</h3>
+    <p class="problem-hint">Beschreibe kurz, was nicht funktioniert oder falsch ist. Die Meldung wird automatisch weitergegeben.</p>
+    <textarea id="problemText" rows="5" maxlength="5000" placeholder="Was ist das Problem? (z. B. falscher Wert, fehlende Pflanze, Fehlermeldung …)"></textarea>
+    <div class="problem-actions">
+      <button id="btnProblemCancel" type="button">Abbrechen</button>
+      <button id="btnProblemSend" type="button" class="primary">Absenden</button>
+    </div>
+    <div id="problemStatus" class="problem-status"></div>
+  </div>
+</div>
+
 <script src="js/sources.js"></script>
 <script src="js/categories.js"></script>
 <script src="js/data.js"></script>

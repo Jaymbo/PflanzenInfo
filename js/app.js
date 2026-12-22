@@ -1176,6 +1176,9 @@ function setupEventListeners() {
     e.target.value = ''; // Reset für erneuten Import
   });
 
+  // Problemmeldung
+  setupProblemReporting();
+
   // Tastaturkürzel
   document.addEventListener('keydown', (e) => {
     // Strg+C im Tabellenbereich: Tabelle kopieren (wenn nichts selektiert)
@@ -1183,6 +1186,63 @@ function setupEventListeners() {
       e.preventDefault();
       copyTableAsHTML();
     }
+  });
+}
+
+// ===== PROBLEMMELDUNG =====
+function setupProblemReporting() {
+  const fab = document.getElementById('btnReportProblem');
+  const modal = document.getElementById('problemModal');
+  const text = document.getElementById('problemText');
+  const status = document.getElementById('problemStatus');
+  const sendBtn = document.getElementById('btnProblemSend');
+  const cancelBtn = document.getElementById('btnProblemCancel');
+  if (!fab || !modal || !text || !status || !sendBtn || !cancelBtn) return;
+
+  const open = () => {
+    modal.hidden = false;
+    status.textContent = '';
+    status.className = 'problem-status';
+    text.focus();
+  };
+  const close = () => { modal.hidden = true; };
+
+  fab.addEventListener('click', open);
+  cancelBtn.addEventListener('click', close);
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !modal.hidden) close();
+  });
+
+  sendBtn.addEventListener('click', () => {
+    const value = text.value.trim();
+    if (!value) {
+      status.textContent = 'Bitte beschreibe kurz das Problem.';
+      status.className = 'problem-status err';
+      return;
+    }
+    sendBtn.disabled = true;
+    status.textContent = 'Wird gesendet …';
+    status.className = 'problem-status';
+    fetch('/api/problems', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: value, page: location.href }),
+    })
+      .then(r => r.json().catch(() => ({})).then(data => ({ ok: r.ok, data })))
+      .then(({ ok, data }) => {
+        if (!ok) throw new Error(data.error?.message || data.error || 'Senden fehlgeschlagen');
+        text.value = '';
+        status.textContent = 'Danke! Das Problem wurde gemeldet und wird bearbeitet.';
+        status.className = 'problem-status ok';
+        setTimeout(close, 1800);
+      })
+      .catch(err => {
+        status.textContent = 'Fehler: ' + err.message +
+          ' (Hinweis: Dafür muss die App über den Server laufen, nicht direkt als Datei.)';
+        status.className = 'problem-status err';
+      })
+      .finally(() => { sendBtn.disabled = false; });
   });
 }
 
