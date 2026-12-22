@@ -53,6 +53,7 @@ function init() {
     renderCategoryList();
     renderSelection();
     renderTable();
+    renderSearchResults('');
     renderHistory();
     updateProfileDatalist();
     updatePlantCount();
