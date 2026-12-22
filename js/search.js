@@ -230,6 +230,37 @@
   }
 
   /**
+   * Normalisierte Suchfelder je Pflanze (WeakMap-Cache).
+   * Die Normalisierung (NFKD, Regex) ist teuer; sie wird pro Pflanze nur
+   * einmal berechnet und bei geänderten Rohwerten automatisch erneuert.
+   * @param {object} plant
+   */
+  const searchFieldCache = new WeakMap();
+  function getSearchFields(plant) {
+    const rawKey = [
+      plant.code, plant.scientificName, plant.germanName,
+      plant.family, plant.genus, plant.synonyms, plant.author
+    ].map(v => (v === null || v === undefined ? '' : String(v))).join('\u0001');
+    const cached = searchFieldCache.get(plant);
+    if (cached && cached.key === rawKey) return cached;
+    const code = normalizeText(plant.code).replace(/ /g, '');
+    const sci = normalizeText(plant.scientificName);
+    const haystack = normalizeText([
+      plant.scientificName, plant.germanName, plant.family,
+      plant.genus, plant.synonyms, plant.author
+    ].filter(Boolean).join(' '));
+    const entry = {
+      key: rawKey,
+      code,
+      sci,
+      haystack,
+      compactHaystack: haystack.replace(/ /g, ''),
+    };
+    searchFieldCache.set(plant, entry);
+    return entry;
+  }
+
+  /**
    * Sucht Pflanzen. Regeln (nach Priorität):
    * 0: 6-Buchstaben-Code exakt (auch mit Leerzeichen geschrieben, z.B. "cor ave")
    * 1: Code beginnt mit der Eingabe
@@ -251,11 +282,9 @@
     const scored = [];
     for (const plant of plants) {
       if (!plant) continue;
-      const code = normalizeText(plant.code).replace(/ /g, '');
-      const haystack = normalizeText([
-        plant.scientificName, plant.germanName, plant.family,
-        plant.genus, plant.synonyms, plant.author
-      ].filter(Boolean).join(' '));
+      const fields = getSearchFields(plant);
+      const code = fields.code;
+      const haystack = fields.haystack;
 
       let rank = -1;
       const setRank = (r) => { if (rank === -1 || r < rank) rank = r; };
@@ -264,7 +293,7 @@
         else if (code.startsWith(compact)) setRank(1);
       }
       // Wissenschaftlicher Name: exakte/beginnt-mit-Treffer vor allgemeinen Volltext-Treffern
-      const sci = normalizeText(plant.scientificName);
+      const sci = fields.sci;
       if (sci && q.length >= 3) {
         if (sci === q) setRank(0);
         else if (sci.startsWith(q)) setRank(1);
@@ -279,7 +308,7 @@
       if (rank === -1 && tokens.length > 1 && tokens.every(t => haystack.includes(t))) {
         rank = 4;
       }
-      if (rank === -1 && compact.length >= 3 && haystack.replace(/ /g, '').includes(compact)) {
+      if (rank === -1 && compact.length >= 3 && fields.compactHaystack.includes(compact)) {
         rank = 5;
       }
       if (rank >= 0) scored.push({ rank, plant });
